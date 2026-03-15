@@ -185,6 +185,7 @@ fn run_cluster(args: ClusterArgs) -> Result<()> {
     )?;
 
     let result = analyze_clusters(
+        &conn,
         &rows,
         &ClusterAnalysisConfig {
             tokenizer_path: args.tokenizer.display().to_string(),

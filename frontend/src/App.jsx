@@ -6,11 +6,9 @@ import {
   fetchMessages,
   fetchOverview,
   fetchSentiment,
-  fetchTagConfig,
   fetchTimeline,
   fetchTopQuestions,
-  openRealtimeAnalysisStream,
-  updateTagConfig
+  openRealtimeAnalysisStream
 } from "./api";
 
 const initialFilters = {
@@ -107,9 +105,6 @@ export default function App() {
   const [localModels, setLocalModels] = useState([]);
   const [loading, setLoading] = useState(false);
   const [modelDownloading, setModelDownloading] = useState(false);
-  const [tagConfigText, setTagConfigText] = useState("");
-  const [tagConfigLoading, setTagConfigLoading] = useState(false);
-  const [tagConfigSaving, setTagConfigSaving] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [streamInfo, setStreamInfo] = useState(null);
   const [error, setError] = useState("");
@@ -167,10 +162,6 @@ export default function App() {
         return;
       }
 
-      if (page === "tags") {
-        const config = await fetchTagConfig();
-        setTagConfigText(JSON.stringify(config, null, 2));
-      }
     } catch (err) {
       setError(err.message);
     } finally {
@@ -254,33 +245,6 @@ export default function App() {
     }
   }
 
-  async function refreshTagConfig() {
-    setTagConfigLoading(true);
-    setError("");
-    try {
-      const config = await fetchTagConfig();
-      setTagConfigText(JSON.stringify(config, null, 2));
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setTagConfigLoading(false);
-    }
-  }
-
-  async function handleSaveTagConfig() {
-    setTagConfigSaving(true);
-    setError("");
-    try {
-      const payload = JSON.parse(tagConfigText);
-      await updateTagConfig(payload);
-      await refreshTagConfig();
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setTagConfigSaving(false);
-    }
-  }
-
   async function handleDownloadModel() {
     setModelDownloading(true);
     setError("");
@@ -337,8 +301,6 @@ export default function App() {
                 ? "弹幕时间轴页面"
                 : page === "model"
                   ? "模型分析页面"
-                  : page === "tags"
-                    ? "标签配置页面"
                   : "弹幕明细页面"}
           </h1>
           <p className="subtitle">
@@ -347,9 +309,7 @@ export default function App() {
               : page === "timeline"
                 ? "按时间查看弹幕密度、问题波峰和情绪变化。"
                 : page === "model"
-                  ? "基于 ONNX embedding 的语义聚类页面，查看弹幕簇、关键词和样本近邻。"
-                  : page === "tags"
-                    ? "编辑规则标签 JSON 配置，保存后分析接口会读取最新配置。"
+                  ? "基于 ONNX embedding 的语义聚类页面，输出更适合中文弹幕的关键词摘要和样本近邻。"
                   : "单独查看弹幕明细，按关键词、时间和排除词过滤。"}
           </p>
         </div>
@@ -372,12 +332,6 @@ export default function App() {
               onClick={() => setPage("model")}
             >
               模型分析
-            </button>
-            <button
-              className={page === "tags" ? "tab-button active" : "tab-button"}
-              onClick={() => setPage("tags")}
-            >
-              标签配置
             </button>
             <button
               className={page === "messages" ? "tab-button active" : "tab-button"}
@@ -745,7 +699,7 @@ export default function App() {
               <h2>ONNX 语义分析</h2>
               <span>
                 {clusters
-                  ? `${clusters.cluster_count} 个簇 / ${clusters.embedded_messages} 条 embedding / ${clusters.embedding_dim} 维`
+                  ? `${clusters.cluster_count} 个簇 / ${clusters.topic_count} 组关键词摘要 / ${clusters.embedded_messages} 条 embedding / ${clusters.embedding_dim} 维`
                   : "填写模型路径后可用"}
               </span>
             </div>
@@ -775,14 +729,15 @@ export default function App() {
                         </div>
                       </div>
                       <div>
-                        <p className="cluster-label">问题标签</p>
+                        <p className="cluster-label">关键词摘要</p>
                         <div className="token-row">
-                          {(cluster.top_question_labels.length
-                            ? cluster.top_question_labels
-                            : [{ keyword: "none", count: 0 }]).map((item) => (
-                            <span className="token-chip subtle" key={`${cluster.cluster_id}-${item.keyword}-label`}>
-                              {item.keyword}
-                              {item.count ? ` x ${item.count}` : ""}
+                          {(cluster.top_topics.length
+                            ? cluster.top_topics
+                            : [{ topic_id: -1, coverage: 0, keywords: [] }]).map((item) => (
+                            <span className="token-chip subtle" key={`${cluster.cluster_id}-topic-${item.topic_id}`}>
+                              {item.topic_id >= 0
+                                ? item.keywords.map((word) => word.keyword).join(" / ")
+                                : "暂无摘要"}
                             </span>
                           ))}
                         </div>
@@ -796,9 +751,6 @@ export default function App() {
                             <span>{formatTime(sample.sent_at)}</span>
                             <span>dist {sample.distance.toFixed(3)}</span>
                             <span>{sample.tag.sentiment}</span>
-                            {sample.tag.question_labels.map((label) => (
-                              <span className="tag-pill" key={`${sample.message_id}-${label}`}>{label}</span>
-                            ))}
                           </div>
                           <p>{sample.content}</p>
                         </div>
@@ -809,38 +761,9 @@ export default function App() {
               </div>
             ) : (
               <div className="empty-state">
-                <p>输入 `tokenizer.json` 和 ONNX 模型路径后，模型分析页会展示 embedding 聚类、关键词和样本弹幕。</p>
+                <p>输入 `tokenizer.json` 和 ONNX 模型路径后，模型分析页会展示 embedding 聚类、中文关键词摘要和样本弹幕。</p>
               </div>
             )}
-          </article>
-        </section>
-      ) : page === "tags" ? (
-        <section className="content-grid single-focus">
-          <article className="panel">
-            <div className="panel-header">
-              <h2>标签规则 JSON</h2>
-              <span>{tagConfigLoading ? "加载中..." : "启动时自动生成默认配置"}</span>
-            </div>
-            <div className="config-editor">
-              <p className="path-text">
-                可配置正向词、负向词、问题提示词、问题前缀和问题标签规则。保存后首页、时间轴、模型分析会直接使用新配置。
-              </p>
-              <textarea
-                className="json-editor"
-                value={tagConfigText}
-                onChange={(e) => setTagConfigText(e.target.value)}
-                spellCheck={false}
-                placeholder="标签配置 JSON"
-              />
-              <div className="action-row">
-                <button className="primary-button" onClick={handleSaveTagConfig} disabled={tagConfigSaving}>
-                  {tagConfigSaving ? "保存中..." : "保存配置"}
-                </button>
-                <button className="secondary-button" onClick={refreshTagConfig}>
-                  重新加载
-                </button>
-              </div>
-            </div>
           </article>
         </section>
       ) : (

@@ -101,7 +101,7 @@ pub struct AnalysisOverview {
 pub struct MessageTag {
     pub sentiment: String,
     pub is_question: bool,
-    pub question_labels: Vec<String>,
+    pub topic_id: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -115,13 +115,20 @@ pub struct ClusterMember {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct TopicInsight {
+    pub topic_id: usize,
+    pub coverage: usize,
+    pub keywords: Vec<KeywordCount>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct ClusterInsight {
     pub cluster_id: usize,
     pub size: usize,
     pub dominant_sentiment: String,
     pub question_ratio: f64,
     pub top_keywords: Vec<KeywordCount>,
-    pub top_question_labels: Vec<KeywordCount>,
+    pub top_topics: Vec<TopicInsight>,
     pub samples: Vec<ClusterMember>,
 }
 
@@ -131,6 +138,7 @@ pub struct ClusterOverview {
     pub embedded_messages: usize,
     pub embedding_dim: usize,
     pub cluster_count: usize,
+    pub topic_count: usize,
     pub clusters: Vec<ClusterInsight>,
 }
 

@@ -17,7 +17,7 @@ use bili_core::{
         AnalysisOverview, ClusterOverview, LocalModelEntry, MessageFilter, QuestionInsight,
         RealtimeAnalysisFrame, SentimentBreakdown, TagConfig, TimelineBucket,
     },
-    semantic::{ClusterAnalysisConfig, analyze_clusters_with_tags},
+    semantic::{ClusterAnalysisConfig, analyze_clusters},
     tag_config::{ensure_tag_config, read_tag_config, write_tag_config},
 };
 use futures_util::stream::unfold;
@@ -234,7 +234,6 @@ async fn clusters(
     State(state): State<AppState>,
     Query(query): Query<ClusterQuery>,
 ) -> Result<Json<ClusterOverview>, ApiError> {
-    let tag_config = load_tag_config(&state).map_err(ApiError::internal)?;
     let conn = db::open_database(&state.db_path).map_err(ApiError::internal)?;
     let rows = db::list_messages(
         &conn,
@@ -250,7 +249,8 @@ async fn clusters(
     )
     .map_err(ApiError::internal)?;
 
-    let result = analyze_clusters_with_tags(
+    let result = analyze_clusters(
+        &conn,
         &rows,
         &ClusterAnalysisConfig {
             tokenizer_path: query.tokenizer_path,
@@ -259,7 +259,6 @@ async fn clusters(
             max_length: query.max_len.unwrap_or(32),
             sample_limit: query.samples.unwrap_or(3),
         },
-        &tag_config,
     )
     .map_err(ApiError::internal)?;
 

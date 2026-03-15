@@ -67,6 +67,19 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
 
         CREATE INDEX IF NOT EXISTS idx_messages_uid_sent_at
             ON messages(uid, sent_at DESC);
+
+        CREATE TABLE IF NOT EXISTS message_embeddings (
+            message_id INTEGER NOT NULL,
+            model_key TEXT NOT NULL,
+            embedding_dim INTEGER NOT NULL,
+            embedding_blob BLOB NOT NULL,
+            created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+            PRIMARY KEY (message_id, model_key),
+            FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_message_embeddings_model_key
+            ON message_embeddings(model_key);
         "#,
     )?;
 
@@ -81,6 +94,50 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
         )?;
     }
 
+    Ok(())
+}
+
+pub fn get_cached_embedding(
+    conn: &Connection,
+    message_id: i64,
+    model_key: &str,
+) -> Result<Option<Vec<f32>>> {
+    let blob = conn
+        .query_row(
+            r#"
+            SELECT embedding_blob
+            FROM message_embeddings
+            WHERE message_id = ?1 AND model_key = ?2
+            "#,
+            params![message_id, model_key],
+            |row| row.get::<_, Vec<u8>>(0),
+        )
+        .optional()?;
+
+    blob.map(decode_embedding_blob).transpose()
+}
+
+pub fn upsert_cached_embedding(
+    conn: &Connection,
+    message_id: i64,
+    model_key: &str,
+    embedding: &[f32],
+) -> Result<()> {
+    conn.execute(
+        r#"
+        INSERT INTO message_embeddings (message_id, model_key, embedding_dim, embedding_blob)
+        VALUES (?1, ?2, ?3, ?4)
+        ON CONFLICT(message_id, model_key) DO UPDATE SET
+            embedding_dim = excluded.embedding_dim,
+            embedding_blob = excluded.embedding_blob
+        "#,
+        params![
+            message_id,
+            model_key,
+            embedding.len() as i64,
+            encode_embedding_blob(embedding),
+        ],
+    )?;
     Ok(())
 }
 
@@ -333,6 +390,25 @@ fn apply_excluded_keywords(rows: Vec<MessageRecord>, excluded: &[String]) -> Vec
         .collect()
 }
 
+fn encode_embedding_blob(embedding: &[f32]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(embedding.len() * 4);
+    for value in embedding {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
+fn decode_embedding_blob(blob: Vec<u8>) -> Result<Vec<f32>> {
+    if blob.len() % 4 != 0 {
+        anyhow::bail!("invalid embedding blob length {}", blob.len());
+    }
+
+    Ok(blob
+        .chunks_exact(4)
+        .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -421,5 +497,20 @@ mod tests {
         .expect("list messages");
 
         assert_eq!(rows.len(), 1);
+    }
+
+    #[test]
+    fn embedding_cache_roundtrip_works() {
+        let conn = Connection::open_in_memory().expect("open in-memory db");
+        init_schema(&conn).expect("create schema");
+        seed(&conn, "普洱 A");
+
+        upsert_cached_embedding(&conn, 1, "model-key", &[0.1, 0.2, 0.3]).expect("cache");
+        let embedding = get_cached_embedding(&conn, 1, "model-key")
+            .expect("read cache")
+            .expect("cached row");
+
+        assert_eq!(embedding.len(), 3);
+        assert!((embedding[0] - 0.1).abs() < 1e-6);
     }
 }

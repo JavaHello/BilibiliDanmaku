@@ -8,18 +8,16 @@ use linfa::{
 use linfa_clustering::KMeans;
 use ndarray::{Array1, Array2, Array3, Axis, s};
 use ort::{session::Session, value::TensorRef};
+use rusqlite::Connection;
 use tokenizers::{Encoding, Tokenizer};
 
 use crate::{
-    analysis::{
-        classify_sentiment_with_config, extract_question_with_config, question_labels_with_config,
-        sentiment_label_text,
-    },
+    analysis::{classify_sentiment, extract_question, sentiment_label_text},
+    db,
     models::{
         ClusterInsight, ClusterMember, ClusterOverview, KeywordCount, MessageRecord, MessageTag,
-        TagConfig,
+        TopicInsight,
     },
-    tag_config::default_tag_config,
 };
 
 #[derive(Debug, Clone)]
@@ -51,17 +49,9 @@ struct PreparedMessage {
 }
 
 pub fn analyze_clusters(
+    conn: &Connection,
     messages: &[MessageRecord],
     config: &ClusterAnalysisConfig,
-) -> Result<ClusterOverview> {
-    let tag_config = default_tag_config();
-    analyze_clusters_with_tags(messages, config, &tag_config)
-}
-
-pub fn analyze_clusters_with_tags(
-    messages: &[MessageRecord],
-    config: &ClusterAnalysisConfig,
-    tag_config: &TagConfig,
 ) -> Result<ClusterOverview> {
     let texts = messages
         .iter()
@@ -74,6 +64,7 @@ pub fn analyze_clusters_with_tags(
             embedded_messages: 0,
             embedding_dim: 0,
             cluster_count: 0,
+            topic_count: 0,
             clusters: Vec::new(),
         });
     }
@@ -81,7 +72,8 @@ pub fn analyze_clusters_with_tags(
     let tokenizer = Tokenizer::from_file(&config.tokenizer_path)
         .map_err(|err| anyhow!("failed to load tokenizer {}: {err}", config.tokenizer_path))?;
     let mut session = build_session(Path::new(&config.model_path))?;
-    let prepared = embed_messages(messages, &tokenizer, &mut session, config, tag_config)?;
+    let model_key = build_model_key(config)?;
+    let prepared = embed_messages(conn, messages, &tokenizer, &mut session, config, &model_key)?;
     if prepared.is_empty() {
         bail!("no messages could be embedded")
     }
@@ -129,38 +121,55 @@ pub fn analyze_clusters_with_tags(
         embedded_messages: prepared.len(),
         embedding_dim,
         cluster_count: clusters.len(),
+        topic_count: clusters.len(),
         clusters,
     })
 }
 
 fn embed_messages(
+    conn: &Connection,
     messages: &[MessageRecord],
     tokenizer: &Tokenizer,
     session: &mut Session,
     config: &ClusterAnalysisConfig,
-    tag_config: &TagConfig,
+    model_key: &str,
 ) -> Result<Vec<PreparedMessage>> {
     let mut rows = Vec::new();
-    for chunk in messages.chunks(32) {
-        let texts = chunk
-            .iter()
-            .map(|message| message.content.as_str())
-            .collect::<Vec<_>>();
-        let encodings = tokenizer
-            .encode_batch(texts, true)
-            .map_err(|err| anyhow!("failed to tokenize text batch: {err}"))?;
-        let embeddings = run_batch(session, &encodings, config.max_length)?;
-        for ((message, encoding), embedding) in chunk
-            .iter()
-            .cloned()
-            .zip(encodings.into_iter())
-            .zip(embeddings.into_iter())
-        {
+    let mut pending = Vec::new();
+
+    for message in messages {
+        let encoding = tokenizer
+            .encode(message.content.as_str(), true)
+            .map_err(|err| anyhow!("failed to tokenize text: {err}"))?;
+        let tokens = normalize_tokens(&encoding);
+        let tag = build_message_tag(&message.content);
+
+        if let Some(cached) = db::get_cached_embedding(conn, message.id, model_key)? {
             rows.push(PreparedMessage {
-                tokens: normalize_tokens(&encoding),
-                tag: build_message_tag(&message.content, tag_config),
-                message,
-                embedding,
+                message: message.clone(),
+                tokens,
+                tag,
+                embedding: Array1::from(cached),
+            });
+        } else {
+            pending.push((message.clone(), encoding, tokens, tag));
+        }
+    }
+
+    for chunk in pending.chunks(32) {
+        let encodings = chunk
+            .iter()
+            .map(|(_, encoding, _, _)| encoding.clone())
+            .collect::<Vec<_>>();
+        let embeddings = run_batch(session, &encodings, config.max_length)?;
+        for ((message, _, tokens, tag), embedding) in chunk.iter().zip(embeddings.into_iter()) {
+            let embedding_vec = embedding.to_vec();
+            db::upsert_cached_embedding(conn, message.id, model_key, &embedding_vec)?;
+            rows.push(PreparedMessage {
+                message: message.clone(),
+                tokens: tokens.clone(),
+                tag: tag.clone(),
+                embedding: Array1::from(embedding_vec),
             });
         }
     }
@@ -172,6 +181,35 @@ fn build_session(model_path: &Path) -> Result<Session> {
     Session::builder()?
         .commit_from_file(model_path)
         .with_context(|| format!("failed to load onnx model {}", model_path.display()))
+}
+
+fn build_model_key(config: &ClusterAnalysisConfig) -> Result<String> {
+    let model_meta = std::fs::metadata(&config.model_path)
+        .with_context(|| format!("failed to stat model {}", config.model_path))?;
+    let tokenizer_meta = std::fs::metadata(&config.tokenizer_path)
+        .with_context(|| format!("failed to stat tokenizer {}", config.tokenizer_path))?;
+    let model_mtime = model_meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|value| value.as_secs())
+        .unwrap_or(0);
+    let tokenizer_mtime = tokenizer_meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|value| value.as_secs())
+        .unwrap_or(0);
+
+    Ok(format!(
+        "{}|{}|{}|{}|{}|{}",
+        config.model_path,
+        model_meta.len(),
+        model_mtime,
+        config.tokenizer_path,
+        tokenizer_mtime,
+        config.max_length
+    ))
 }
 
 fn run_batch(session: &mut Session, encodings: &[Encoding], max_length: usize) -> Result<Vec<Array1<f32>>> {
@@ -304,17 +342,40 @@ fn normalize_token(token: &str) -> Option<String> {
     if token.chars().all(|ch| ch.is_ascii_punctuation()) {
         return None;
     }
+    if is_low_information_token(token) {
+        return None;
+    }
     Some(token.to_string())
 }
 
-fn build_message_tag(content: &str, tag_config: &TagConfig) -> MessageTag {
-    let sentiment =
-        sentiment_label_text(classify_sentiment_with_config(content, tag_config)).to_string();
-    let question_labels = question_labels_with_config(content, tag_config);
+fn is_low_information_token(token: &str) -> bool {
+    let alnum_count = token.chars().filter(|ch| ch.is_alphanumeric()).count();
+    if alnum_count == 0 {
+        return true;
+    }
+
+    let digit_count = token.chars().filter(|ch| ch.is_ascii_digit()).count();
+    if digit_count == alnum_count {
+        return true;
+    }
+
+    let separator_count = token
+        .chars()
+        .filter(|ch| matches!(ch, '-' | '/' | ':' | '.' | '_'))
+        .count();
+    if digit_count >= 2 && digit_count + separator_count == token.chars().count() {
+        return true;
+    }
+
+    false
+}
+
+fn build_message_tag(content: &str) -> MessageTag {
+    let sentiment = sentiment_label_text(classify_sentiment(content)).to_string();
     MessageTag {
         sentiment,
-        is_question: extract_question_with_config(content, tag_config).is_some(),
-        question_labels,
+        is_question: extract_question(content).is_some(),
+        topic_id: None,
     }
 }
 
@@ -325,7 +386,6 @@ fn build_cluster(
     sample_limit: usize,
 ) -> ClusterInsight {
     let mut keywords = HashMap::new();
-    let mut question_label_counts = HashMap::new();
     let mut positive = 0usize;
     let mut neutral = 0usize;
     let mut negative = 0usize;
@@ -335,9 +395,6 @@ fn build_cluster(
         let item = &prepared[*index];
         for token in &item.tokens {
             *keywords.entry(token.clone()).or_insert(0usize) += 1;
-        }
-        for label in &item.tag.question_labels {
-            *question_label_counts.entry(label.clone()).or_insert(0usize) += 1;
         }
         if item.tag.is_question {
             question_count += 1;
@@ -365,15 +422,83 @@ fn build_cluster(
         })
         .collect::<Vec<_>>();
 
+    let top_keywords = top_counts(keywords.clone(), 8);
     ClusterInsight {
         cluster_id,
         size: items.len(),
         dominant_sentiment: dominant_sentiment(positive, neutral, negative).to_string(),
         question_ratio: question_count as f64 / items.len() as f64,
-        top_keywords: top_counts(keywords, 8),
-        top_question_labels: top_counts(question_label_counts, 5),
+        top_keywords,
+        top_topics: summarize_cluster_topics(cluster_id, items.len(), &keywords),
         samples,
     }
+}
+
+fn summarize_cluster_topics(
+    cluster_id: usize,
+    coverage: usize,
+    keywords: &HashMap<String, usize>,
+) -> Vec<TopicInsight> {
+    let summary_keywords = summarize_keywords(keywords, 6);
+    if summary_keywords.is_empty() {
+        return Vec::new();
+    }
+
+    vec![TopicInsight {
+        topic_id: cluster_id,
+        coverage,
+        keywords: summary_keywords,
+    }]
+}
+
+fn summarize_keywords(map: &HashMap<String, usize>, limit: usize) -> Vec<KeywordCount> {
+    let mut items = map
+        .iter()
+        .filter(|(keyword, _)| is_summary_keyword(keyword))
+        .map(|(keyword, count)| {
+            let score = keyword_weight(keyword) * *count as f32;
+            (score, KeywordCount {
+                keyword: keyword.clone(),
+                count: *count,
+            })
+        })
+        .collect::<Vec<_>>();
+    items.sort_by(|a, b| {
+        b.0.total_cmp(&a.0)
+            .then_with(|| b.1.count.cmp(&a.1.count))
+            .then_with(|| a.1.keyword.cmp(&b.1.keyword))
+    });
+    items.truncate(limit);
+    items.into_iter().map(|(_, item)| item).collect()
+}
+
+fn is_summary_keyword(token: &str) -> bool {
+    if token.chars().count() < 2 {
+        return false;
+    }
+    !is_low_information_token(token)
+}
+
+fn keyword_weight(token: &str) -> f32 {
+    let char_count = token.chars().count();
+    let cjk_count = token.chars().filter(|ch| is_cjk(*ch)).count();
+    if cjk_count >= 2 {
+        return 2.0 + (char_count.min(4) as f32 * 0.1);
+    }
+    if cjk_count == 1 {
+        return 1.2;
+    }
+    if token.chars().all(|ch| ch.is_ascii_alphabetic()) {
+        return 0.8;
+    }
+    1.0
+}
+
+fn is_cjk(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0x20000..=0x2A6DF | 0x2A700..=0x2B73F
+    )
 }
 
 fn dominant_sentiment(positive: usize, neutral: usize, negative: usize) -> &'static str {
@@ -416,14 +541,16 @@ mod tests {
         assert_eq!(normalize_token("[CLS]"), None);
         assert_eq!(normalize_token("##价格"), Some("价格".to_string()));
         assert_eq!(normalize_token("▁发货"), Some("发货".to_string()));
+        assert_eq!(normalize_token("2024"), None);
+        assert_eq!(normalize_token("20/35"), None);
+        assert_eq!(normalize_token("dog"), Some("dog".to_string()));
     }
 
     #[test]
     fn cluster_tagging_works() {
-        let config = default_tag_config();
-        let tag = build_message_tag("这个价格多少，多久发货？", &config);
+        let tag = build_message_tag("这个价格多少，多久发货？");
         assert_eq!(tag.sentiment, "neutral");
         assert!(tag.is_question);
-        assert_eq!(tag.question_labels, vec!["price", "shipping", "time"]);
+        assert_eq!(tag.topic_id, None);
     }
 }
