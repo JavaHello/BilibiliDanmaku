@@ -46,6 +46,25 @@ export function fetchLocalModels() {
   return request("/api/models");
 }
 
+export function fetchTagConfig() {
+  return request("/api/config/tags");
+}
+
+export async function updateTagConfig(payload) {
+  const response = await fetch("/api/config/tags", {
+    method: "PUT",
+    headers: {
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(payload)
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    throw new Error(payload.error || `Request failed: ${response.status}`);
+  }
+  return response.json();
+}
+
 export async function downloadModel(payload) {
   const response = await fetch("/api/models/download", {
     method: "POST",

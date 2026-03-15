@@ -16,6 +16,8 @@ struct Cli {
     db: PathBuf,
     #[arg(long, default_value = "models")]
     model_dir: PathBuf,
+    #[arg(long, default_value = "tag-config.json")]
+    tag_config: PathBuf,
 }
 
 #[tokio::main]
@@ -23,7 +25,7 @@ async fn main() -> Result<()> {
     init_tracing();
     let cli = Cli::parse();
     tracing::info!("serving api on {}", cli.addr);
-    api::serve(cli.addr, cli.db, cli.model_dir).await
+    api::serve(cli.addr, cli.db, cli.model_dir, cli.tag_config).await
 }
 
 fn init_tracing() {

@@ -11,8 +11,15 @@ use ort::{session::Session, value::TensorRef};
 use tokenizers::{Encoding, Tokenizer};
 
 use crate::{
-    analysis::{classify_sentiment, extract_question, question_labels, sentiment_label_text},
-    models::{ClusterInsight, ClusterMember, ClusterOverview, KeywordCount, MessageRecord, MessageTag},
+    analysis::{
+        classify_sentiment_with_config, extract_question_with_config, question_labels_with_config,
+        sentiment_label_text,
+    },
+    models::{
+        ClusterInsight, ClusterMember, ClusterOverview, KeywordCount, MessageRecord, MessageTag,
+        TagConfig,
+    },
+    tag_config::default_tag_config,
 };
 
 #[derive(Debug, Clone)]
@@ -47,6 +54,15 @@ pub fn analyze_clusters(
     messages: &[MessageRecord],
     config: &ClusterAnalysisConfig,
 ) -> Result<ClusterOverview> {
+    let tag_config = default_tag_config();
+    analyze_clusters_with_tags(messages, config, &tag_config)
+}
+
+pub fn analyze_clusters_with_tags(
+    messages: &[MessageRecord],
+    config: &ClusterAnalysisConfig,
+    tag_config: &TagConfig,
+) -> Result<ClusterOverview> {
     let texts = messages
         .iter()
         .map(|message| message.content.trim())
@@ -65,7 +81,7 @@ pub fn analyze_clusters(
     let tokenizer = Tokenizer::from_file(&config.tokenizer_path)
         .map_err(|err| anyhow!("failed to load tokenizer {}: {err}", config.tokenizer_path))?;
     let mut session = build_session(Path::new(&config.model_path))?;
-    let prepared = embed_messages(messages, &tokenizer, &mut session, config)?;
+    let prepared = embed_messages(messages, &tokenizer, &mut session, config, tag_config)?;
     if prepared.is_empty() {
         bail!("no messages could be embedded")
     }
@@ -122,6 +138,7 @@ fn embed_messages(
     tokenizer: &Tokenizer,
     session: &mut Session,
     config: &ClusterAnalysisConfig,
+    tag_config: &TagConfig,
 ) -> Result<Vec<PreparedMessage>> {
     let mut rows = Vec::new();
     for chunk in messages.chunks(32) {
@@ -141,7 +158,7 @@ fn embed_messages(
         {
             rows.push(PreparedMessage {
                 tokens: normalize_tokens(&encoding),
-                tag: build_message_tag(&message.content),
+                tag: build_message_tag(&message.content, tag_config),
                 message,
                 embedding,
             });
@@ -290,12 +307,13 @@ fn normalize_token(token: &str) -> Option<String> {
     Some(token.to_string())
 }
 
-fn build_message_tag(content: &str) -> MessageTag {
-    let sentiment = sentiment_label_text(classify_sentiment(content)).to_string();
-    let question_labels = question_labels(content);
+fn build_message_tag(content: &str, tag_config: &TagConfig) -> MessageTag {
+    let sentiment =
+        sentiment_label_text(classify_sentiment_with_config(content, tag_config)).to_string();
+    let question_labels = question_labels_with_config(content, tag_config);
     MessageTag {
         sentiment,
-        is_question: extract_question(content).is_some(),
+        is_question: extract_question_with_config(content, tag_config).is_some(),
         question_labels,
     }
 }
@@ -402,7 +420,8 @@ mod tests {
 
     #[test]
     fn cluster_tagging_works() {
-        let tag = build_message_tag("这个价格多少，多久发货？");
+        let config = default_tag_config();
+        let tag = build_message_tag("这个价格多少，多久发货？", &config);
         assert_eq!(tag.sentiment, "neutral");
         assert!(tag.is_question);
         assert_eq!(tag.question_labels, vec!["price", "shipping", "time"]);

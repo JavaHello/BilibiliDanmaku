@@ -150,3 +150,18 @@ pub struct LocalModelEntry {
     pub tokenizer_path: String,
     pub downloaded_at: i64,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuestionLabelRule {
+    pub label: String,
+    pub hints: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TagConfig {
+    pub positive_words: Vec<String>,
+    pub negative_words: Vec<String>,
+    pub question_hints: Vec<String>,
+    pub question_prefixes: Vec<String>,
+    pub question_labels: Vec<QuestionLabelRule>,
+}

@@ -15,9 +15,10 @@ use bili_core::{
     model_hub::{DownloadModelRequest, download_model_bundle, list_local_models},
     models::{
         AnalysisOverview, ClusterOverview, LocalModelEntry, MessageFilter, QuestionInsight,
-        RealtimeAnalysisFrame, SentimentBreakdown, TimelineBucket,
+        RealtimeAnalysisFrame, SentimentBreakdown, TagConfig, TimelineBucket,
     },
-    semantic::{ClusterAnalysisConfig, analyze_clusters},
+    semantic::{ClusterAnalysisConfig, analyze_clusters_with_tags},
+    tag_config::{ensure_tag_config, read_tag_config, write_tag_config},
 };
 use futures_util::stream::unfold;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue, USER_AGENT};
@@ -28,13 +29,21 @@ use tower_http::cors::{Any, CorsLayer};
 pub struct AppState {
     pub db_path: PathBuf,
     pub model_dir: PathBuf,
+    pub tag_config_path: PathBuf,
     pub http_client: reqwest::Client,
 }
 
-pub async fn serve(addr: SocketAddr, db_path: PathBuf, model_dir: PathBuf) -> Result<()> {
+pub async fn serve(
+    addr: SocketAddr,
+    db_path: PathBuf,
+    model_dir: PathBuf,
+    tag_config_path: PathBuf,
+) -> Result<()> {
+    ensure_tag_config(&tag_config_path)?;
     let app = router(AppState {
         db_path,
         model_dir,
+        tag_config_path,
         http_client: build_http_client()?,
     });
     let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -53,6 +62,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/analysis/clusters", get(clusters))
         .route("/api/models", get(models))
         .route("/api/models/download", post(download_model))
+        .route("/api/config/tags", get(get_tag_config).put(update_tag_config))
         .route("/api/analysis/stream", get(realtime_stream))
         .layer(
             CorsLayer::new()
@@ -89,6 +99,7 @@ async fn timeline(
     State(state): State<AppState>,
     Query(query): Query<TimelineQuery>,
 ) -> Result<Json<Vec<TimelineBucket>>, ApiError> {
+    let tag_config = load_tag_config(&state).map_err(ApiError::internal)?;
     let conn = db::open_database(&state.db_path).map_err(ApiError::internal)?;
     let rows = db::list_messages(
         &conn,
@@ -101,9 +112,10 @@ async fn timeline(
         },
     )
     .map_err(ApiError::internal)?;
-    Ok(Json(analysis::timeline(
+    Ok(Json(analysis::timeline_with_config(
         &rows,
         query.bucket_secs.unwrap_or(300),
+        &tag_config,
     )))
 }
 
@@ -145,6 +157,7 @@ async fn overview(
     State(state): State<AppState>,
     Query(query): Query<AnalysisQuery>,
 ) -> Result<Json<AnalysisOverview>, ApiError> {
+    let tag_config = load_tag_config(&state).map_err(ApiError::internal)?;
     let conn = db::open_database(&state.db_path).map_err(ApiError::internal)?;
     let rows = db::list_messages(
         &conn,
@@ -159,10 +172,11 @@ async fn overview(
         },
     )
     .map_err(ApiError::internal)?;
-    Ok(Json(analysis::build_overview(
+    Ok(Json(analysis::build_overview_with_config(
         &rows,
         40,
         query.bucket_secs.unwrap_or(300),
+        &tag_config,
     )))
 }
 
@@ -170,6 +184,7 @@ async fn top_questions(
     State(state): State<AppState>,
     Query(query): Query<AnalysisQuery>,
 ) -> Result<Json<Vec<QuestionInsight>>, ApiError> {
+    let tag_config = load_tag_config(&state).map_err(ApiError::internal)?;
     let conn = db::open_database(&state.db_path).map_err(ApiError::internal)?;
     let rows = db::list_messages(
         &conn,
@@ -185,13 +200,16 @@ async fn top_questions(
     )
     .map_err(ApiError::internal)?;
     let limit = query.limit.unwrap_or(40).min(40);
-    Ok(Json(analysis::top_questions(&rows, limit)))
+    Ok(Json(analysis::top_questions_with_config(
+        &rows, limit, &tag_config,
+    )))
 }
 
 async fn sentiment(
     State(state): State<AppState>,
     Query(query): Query<AnalysisQuery>,
 ) -> Result<Json<SentimentBreakdown>, ApiError> {
+    let tag_config = load_tag_config(&state).map_err(ApiError::internal)?;
     let conn = db::open_database(&state.db_path).map_err(ApiError::internal)?;
     let rows = db::list_messages(
         &conn,
@@ -206,13 +224,17 @@ async fn sentiment(
         },
     )
     .map_err(ApiError::internal)?;
-    Ok(Json(analysis::sentiment_breakdown(&rows)))
+    Ok(Json(analysis::sentiment_breakdown_with_config(
+        &rows,
+        &tag_config,
+    )))
 }
 
 async fn clusters(
     State(state): State<AppState>,
     Query(query): Query<ClusterQuery>,
 ) -> Result<Json<ClusterOverview>, ApiError> {
+    let tag_config = load_tag_config(&state).map_err(ApiError::internal)?;
     let conn = db::open_database(&state.db_path).map_err(ApiError::internal)?;
     let rows = db::list_messages(
         &conn,
@@ -228,7 +250,7 @@ async fn clusters(
     )
     .map_err(ApiError::internal)?;
 
-    let result = analyze_clusters(
+    let result = analyze_clusters_with_tags(
         &rows,
         &ClusterAnalysisConfig {
             tokenizer_path: query.tokenizer_path,
@@ -237,6 +259,7 @@ async fn clusters(
             max_length: query.max_len.unwrap_or(32),
             sample_limit: query.samples.unwrap_or(3),
         },
+        &tag_config,
     )
     .map_err(ApiError::internal)?;
 
@@ -265,6 +288,19 @@ async fn download_model(
     .await
     .map_err(ApiError::internal)?;
     Ok(Json(item))
+}
+
+async fn get_tag_config(State(state): State<AppState>) -> Result<Json<TagConfig>, ApiError> {
+    let config = load_tag_config(&state).map_err(ApiError::internal)?;
+    Ok(Json(config))
+}
+
+async fn update_tag_config(
+    State(state): State<AppState>,
+    Json(payload): Json<TagConfig>,
+) -> Result<Json<TagConfig>, ApiError> {
+    write_tag_config(&state.tag_config_path, &payload).map_err(ApiError::internal)?;
+    Ok(Json(payload))
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -303,6 +339,7 @@ async fn realtime_stream(
 }
 
 fn build_realtime_frame(state: &AppState, query: &RealtimeQuery) -> Result<RealtimeAnalysisFrame> {
+    let tag_config = load_tag_config(state)?;
     let conn = db::open_database(&state.db_path)?;
     let now = now_ts_ms();
     let window_secs = query.window_secs.unwrap_or(300).max(30);
@@ -324,7 +361,12 @@ fn build_realtime_frame(state: &AppState, query: &RealtimeQuery) -> Result<Realt
         generated_at: now,
         window_start,
         window_end: now,
-        overview: analysis::build_overview(&rows, 40, query.bucket_secs.unwrap_or(300)),
+        overview: analysis::build_overview_with_config(
+            &rows,
+            40,
+            query.bucket_secs.unwrap_or(300),
+            &tag_config,
+        ),
     })
 }
 
@@ -372,4 +414,8 @@ fn build_http_client() -> Result<reqwest::Client> {
     }
 
     Ok(reqwest::Client::builder().default_headers(headers).build()?)
+}
+
+fn load_tag_config(state: &AppState) -> Result<TagConfig> {
+    read_tag_config(&state.tag_config_path)
 }

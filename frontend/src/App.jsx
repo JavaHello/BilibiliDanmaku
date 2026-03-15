@@ -6,9 +6,11 @@ import {
   fetchMessages,
   fetchOverview,
   fetchSentiment,
+  fetchTagConfig,
   fetchTimeline,
   fetchTopQuestions,
-  openRealtimeAnalysisStream
+  openRealtimeAnalysisStream,
+  updateTagConfig
 } from "./api";
 
 const initialFilters = {
@@ -76,6 +78,21 @@ function percent(value) {
   return `${(value * 100).toFixed(1)}%`;
 }
 
+function normalizeExcludeKeywords(value) {
+  return value
+    .split(/\r?\n|,/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .join(",");
+}
+
+function normalizedFilters(filters) {
+  return {
+    ...filters,
+    exclude_keywords: normalizeExcludeKeywords(filters.exclude_keywords)
+  };
+}
+
 export default function App() {
   const [filters, setFilters] = useState(initialFilters);
   const [page, setPage] = useState("overview");
@@ -90,56 +107,70 @@ export default function App() {
   const [localModels, setLocalModels] = useState([]);
   const [loading, setLoading] = useState(false);
   const [modelDownloading, setModelDownloading] = useState(false);
+  const [tagConfigText, setTagConfigText] = useState("");
+  const [tagConfigLoading, setTagConfigLoading] = useState(false);
+  const [tagConfigSaving, setTagConfigSaving] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [streamInfo, setStreamInfo] = useState(null);
   const [error, setError] = useState("");
 
   async function load() {
+    const apiFilters = normalizedFilters(filters);
     setLoading(true);
     setError("");
     try {
-      const messagePageSize = Math.max(Number(filters.limit) || 20, 1);
-      const messageOffset = (messagePage - 1) * messagePageSize;
-      const requests = [
-        fetchOverview(filters),
-        fetchMessages({
-          ...filters,
-          limit: messagePageSize + 1,
-          offset: messageOffset
-        }),
-        fetchTopQuestions(filters),
-        fetchSentiment(filters),
-        fetchTimeline(filters)
-      ];
-      const shouldLoadClusters =
-        page === "model" && filters.tokenizer_path && filters.model_path;
-      if (shouldLoadClusters) {
-        requests.push(
-          fetchClusters({
-            room_id: filters.room_id,
-            query: filters.query,
-            exclude_keywords: filters.exclude_keywords,
-            start_ts: filters.start_ts,
-            end_ts: filters.end_ts,
-            limit: filters.limit,
-            tokenizer_path: filters.tokenizer_path,
-            model_path: filters.model_path,
-            k: filters.cluster_k,
-            samples: filters.cluster_samples,
-            max_len: filters.cluster_max_len
-          })
-        );
+      if (page === "overview") {
+        const [overviewData, questionData, sentimentData] = await Promise.all([
+          fetchOverview(apiFilters),
+          fetchTopQuestions(apiFilters),
+          fetchSentiment(apiFilters)
+        ]);
+        setOverview(overviewData);
+        setQuestions(questionData);
+        setSentiment(sentimentData);
+        return;
       }
 
-      const results = await Promise.all(requests);
-      const [overviewData, messageData, questionData, sentimentData, timelineData, clusterData] = results;
-      setOverview(overviewData);
-      setMessages(messageData.slice(0, messagePageSize));
-      setMessageHasNextPage(messageData.length > messagePageSize);
-      setQuestions(questionData);
-      setSentiment(sentimentData);
-      setTimeline(timelineData);
-      setClusters(shouldLoadClusters ? clusterData : null);
+      if (page === "timeline") {
+        const timelineData = await fetchTimeline(apiFilters);
+        setTimeline(timelineData);
+        return;
+      }
+
+      if (page === "messages") {
+        const messagePageSize = Math.max(Number(filters.limit) || 20, 1);
+        const messageOffset = (messagePage - 1) * messagePageSize;
+        const messageData = await fetchMessages({
+          ...apiFilters,
+          limit: messagePageSize + 1,
+          offset: messageOffset
+        });
+        setMessages(messageData.slice(0, messagePageSize));
+        setMessageHasNextPage(messageData.length > messagePageSize);
+        return;
+      }
+
+      if (page === "model") {
+        const [modelsData, clusterData] = await Promise.all([
+          fetchLocalModels(),
+          filters.tokenizer_path && filters.model_path
+            ? fetchClusters({
+                ...apiFilters,
+                k: apiFilters.cluster_k,
+                samples: apiFilters.cluster_samples,
+                max_len: apiFilters.cluster_max_len
+              })
+            : Promise.resolve(null)
+        ]);
+        setLocalModels(modelsData);
+        setClusters(clusterData);
+        return;
+      }
+
+      if (page === "tags") {
+        const config = await fetchTagConfig();
+        setTagConfigText(JSON.stringify(config, null, 2));
+      }
     } catch (err) {
       setError(err.message);
     } finally {
@@ -148,25 +179,17 @@ export default function App() {
   }
 
   useEffect(() => {
-    load();
-  }, []);
-
-  useEffect(() => {
-    refreshLocalModels();
-  }, []);
-
-  useEffect(() => {
     setMessagePage(1);
   }, [filters.room_id, filters.query, filters.exclude_keywords, filters.start_ts, filters.end_ts, filters.limit]);
 
   useEffect(() => {
-    load();
+    if (page === "messages") {
+      load();
+    }
   }, [messagePage]);
 
   useEffect(() => {
-    if (page === "model" || page === "overview" || page === "timeline" || page === "messages") {
-      load();
-    }
+    load();
   }, [page]);
 
   useEffect(() => {
@@ -194,7 +217,7 @@ export default function App() {
       {
         room_id: filters.room_id,
         query: filters.query,
-        exclude_keywords: filters.exclude_keywords,
+        exclude_keywords: normalizeExcludeKeywords(filters.exclude_keywords),
         bucket_secs: filters.bucket_secs,
         window_secs: filters.realtime_window_secs,
         interval_secs: filters.realtime_interval_secs,
@@ -221,10 +244,40 @@ export default function App() {
 
   async function refreshLocalModels() {
     try {
+      setLoading(true);
       const items = await fetchLocalModels();
       setLocalModels(items);
     } catch (err) {
       setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function refreshTagConfig() {
+    setTagConfigLoading(true);
+    setError("");
+    try {
+      const config = await fetchTagConfig();
+      setTagConfigText(JSON.stringify(config, null, 2));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setTagConfigLoading(false);
+    }
+  }
+
+  async function handleSaveTagConfig() {
+    setTagConfigSaving(true);
+    setError("");
+    try {
+      const payload = JSON.parse(tagConfigText);
+      await updateTagConfig(payload);
+      await refreshTagConfig();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setTagConfigSaving(false);
     }
   }
 
@@ -284,6 +337,8 @@ export default function App() {
                 ? "弹幕时间轴页面"
                 : page === "model"
                   ? "模型分析页面"
+                  : page === "tags"
+                    ? "标签配置页面"
                   : "弹幕明细页面"}
           </h1>
           <p className="subtitle">
@@ -293,6 +348,8 @@ export default function App() {
                 ? "按时间查看弹幕密度、问题波峰和情绪变化。"
                 : page === "model"
                   ? "基于 ONNX embedding 的语义聚类页面，查看弹幕簇、关键词和样本近邻。"
+                  : page === "tags"
+                    ? "编辑规则标签 JSON 配置，保存后分析接口会读取最新配置。"
                   : "单独查看弹幕明细，按关键词、时间和排除词过滤。"}
           </p>
         </div>
@@ -315,6 +372,12 @@ export default function App() {
               onClick={() => setPage("model")}
             >
               模型分析
+            </button>
+            <button
+              className={page === "tags" ? "tab-button active" : "tab-button"}
+              onClick={() => setPage("tags")}
+            >
+              标签配置
             </button>
             <button
               className={page === "messages" ? "tab-button active" : "tab-button"}
@@ -356,10 +419,10 @@ export default function App() {
         </label>
         <label>
           排除关键词
-          <input
+          <textarea
             value={filters.exclude_keywords}
             onChange={(e) => setFilters({ ...filters, exclude_keywords: e.target.value })}
-            placeholder="多个用逗号分隔"
+            placeholder={"每行一个关键词，支持换行或逗号分隔\n例如：抽奖\n复读\n送礼"}
           />
         </label>
         <label>
@@ -749,6 +812,35 @@ export default function App() {
                 <p>输入 `tokenizer.json` 和 ONNX 模型路径后，模型分析页会展示 embedding 聚类、关键词和样本弹幕。</p>
               </div>
             )}
+          </article>
+        </section>
+      ) : page === "tags" ? (
+        <section className="content-grid single-focus">
+          <article className="panel">
+            <div className="panel-header">
+              <h2>标签规则 JSON</h2>
+              <span>{tagConfigLoading ? "加载中..." : "启动时自动生成默认配置"}</span>
+            </div>
+            <div className="config-editor">
+              <p className="path-text">
+                可配置正向词、负向词、问题提示词、问题前缀和问题标签规则。保存后首页、时间轴、模型分析会直接使用新配置。
+              </p>
+              <textarea
+                className="json-editor"
+                value={tagConfigText}
+                onChange={(e) => setTagConfigText(e.target.value)}
+                spellCheck={false}
+                placeholder="标签配置 JSON"
+              />
+              <div className="action-row">
+                <button className="primary-button" onClick={handleSaveTagConfig} disabled={tagConfigSaving}>
+                  {tagConfigSaving ? "保存中..." : "保存配置"}
+                </button>
+                <button className="secondary-button" onClick={refreshTagConfig}>
+                  重新加载
+                </button>
+              </div>
+            </div>
           </article>
         </section>
       ) : (

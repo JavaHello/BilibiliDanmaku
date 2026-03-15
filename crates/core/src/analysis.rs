@@ -1,63 +1,10 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::models::{
-    AnalysisOverview, KeywordCount, MessageRecord, QuestionInsight, SentimentBreakdown,
+    AnalysisOverview, KeywordCount, MessageRecord, QuestionInsight, SentimentBreakdown, TagConfig,
     TimelineBucket,
 };
-
-const POSITIVE_WORDS: &[&str] = &[
-    "好", "喜欢", "支持", "开心", "棒", "赞", "牛", "期待", "舒服", "可以", "爱了", "满意", "值得",
-    "香", "真香", "稳", "优秀", "靠谱", "便宜", "划算",
-];
-const NEGATIVE_WORDS: &[&str] = &[
-    "差",
-    "垃圾",
-    "失望",
-    "生气",
-    "烦",
-    "恶心",
-    "骗人",
-    "坑",
-    "贵",
-    "卡顿",
-    "很慢",
-    "不好",
-    "不行",
-    "烂",
-    "退钱",
-    "假",
-    "离谱",
-    "难受",
-    "糟糕",
-    "别买",
-    "智商税",
-];
-const QUESTION_HINTS: &[&str] = &[
-    "吗",
-    "么",
-    "呢",
-    "啥",
-    "什么",
-    "怎么",
-    "为何",
-    "为什么",
-    "多少",
-    "哪",
-    "有没有",
-    "是否",
-    "能不能",
-    "是不是",
-    "几号",
-    "几天",
-    "多久",
-    "咋样",
-    "如何",
-];
-const PRICE_HINTS: &[&str] = &["价格", "多少钱", "多钱", "优惠", "折扣", "券", "活动", "贵不贵"];
-const SHIPPING_HINTS: &[&str] = &["发货", "快递", "物流", "到货", "包邮", "几天到", "多久到"];
-const PRODUCT_HINTS: &[&str] = &["尺寸", "尺码", "口味", "成分", "材质", "型号", "版本", "功效"];
-const TIME_HINTS: &[&str] = &["几点", "几号", "多久", "什么时候", "多长时间", "啥时候"];
-const USAGE_HINTS: &[&str] = &["怎么用", "怎么吃", "咋用", "咋吃", "适合", "能不能", "可以吗"];
+use crate::tag_config::default_tag_config;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SentimentLabel {
@@ -71,19 +18,38 @@ pub fn build_overview(
     question_limit: usize,
     bucket_secs: i64,
 ) -> AnalysisOverview {
+    let config = default_tag_config();
+    build_overview_with_config(messages, question_limit, bucket_secs, &config)
+}
+
+pub fn build_overview_with_config(
+    messages: &[MessageRecord],
+    question_limit: usize,
+    bucket_secs: i64,
+    config: &TagConfig,
+) -> AnalysisOverview {
     AnalysisOverview {
         total_messages: messages.len(),
-        top_questions: top_questions(messages, question_limit),
-        sentiment: sentiment_breakdown(messages),
-        timeline: timeline(messages, bucket_secs),
+        top_questions: top_questions_with_config(messages, question_limit, config),
+        sentiment: sentiment_breakdown_with_config(messages, config),
+        timeline: timeline_with_config(messages, bucket_secs, config),
     }
 }
 
 pub fn top_questions(messages: &[MessageRecord], limit: usize) -> Vec<QuestionInsight> {
+    let config = default_tag_config();
+    top_questions_with_config(messages, limit, &config)
+}
+
+pub fn top_questions_with_config(
+    messages: &[MessageRecord],
+    limit: usize,
+    config: &TagConfig,
+) -> Vec<QuestionInsight> {
     let mut grouped: HashMap<String, (usize, HashSet<String>, i64)> = HashMap::new();
 
     for message in messages {
-        let Some(normalized) = extract_question(&message.content) else {
+        let Some(normalized) = extract_question_with_config(&message.content, config) else {
             continue;
         };
         let entry = grouped
@@ -120,6 +86,14 @@ pub fn top_questions(messages: &[MessageRecord], limit: usize) -> Vec<QuestionIn
 }
 
 pub fn sentiment_breakdown(messages: &[MessageRecord]) -> SentimentBreakdown {
+    let config = default_tag_config();
+    sentiment_breakdown_with_config(messages, &config)
+}
+
+pub fn sentiment_breakdown_with_config(
+    messages: &[MessageRecord],
+    config: &TagConfig,
+) -> SentimentBreakdown {
     let mut positive = 0usize;
     let mut neutral = 0usize;
     let mut negative = 0usize;
@@ -127,24 +101,26 @@ pub fn sentiment_breakdown(messages: &[MessageRecord]) -> SentimentBreakdown {
     let mut negative_words: HashMap<String, usize> = HashMap::new();
 
     for message in messages {
-        let label = classify_sentiment(&message.content);
+        let label = classify_sentiment_with_config(&message.content, config);
         match label {
             SentimentLabel::Positive => positive += 1,
             SentimentLabel::Neutral => neutral += 1,
             SentimentLabel::Negative => negative += 1,
         }
 
-        for word in POSITIVE_WORDS
+        for word in config
+            .positive_words
             .iter()
-            .filter(|word| message.content.contains(**word))
+            .filter(|word| message.content.contains(word.as_str()))
         {
-            *positive_words.entry((*word).to_string()).or_default() += 1;
+            *positive_words.entry(word.clone()).or_default() += 1;
         }
-        for word in NEGATIVE_WORDS
+        for word in config
+            .negative_words
             .iter()
-            .filter(|word| message.content.contains(**word))
+            .filter(|word| message.content.contains(word.as_str()))
         {
-            *negative_words.entry((*word).to_string()).or_default() += 1;
+            *negative_words.entry(word.clone()).or_default() += 1;
         }
     }
 
@@ -162,6 +138,15 @@ pub fn sentiment_breakdown(messages: &[MessageRecord]) -> SentimentBreakdown {
 }
 
 pub fn timeline(messages: &[MessageRecord], bucket_secs: i64) -> Vec<TimelineBucket> {
+    let config = default_tag_config();
+    timeline_with_config(messages, bucket_secs, &config)
+}
+
+pub fn timeline_with_config(
+    messages: &[MessageRecord],
+    bucket_secs: i64,
+    config: &TagConfig,
+) -> Vec<TimelineBucket> {
     let bucket_ms = bucket_secs.max(60) * 1000;
     let mut buckets: BTreeMap<i64, TimelineBucket> = BTreeMap::new();
 
@@ -179,10 +164,10 @@ pub fn timeline(messages: &[MessageRecord], bucket_secs: i64) -> Vec<TimelineBuc
         });
 
         entry.total_messages += 1;
-        if extract_question(&message.content).is_some() {
+        if extract_question_with_config(&message.content, config).is_some() {
             entry.question_messages += 1;
         }
-        match classify_sentiment(&message.content) {
+        match classify_sentiment_with_config(&message.content, config) {
             SentimentLabel::Positive => entry.positive_messages += 1,
             SentimentLabel::Neutral => entry.neutral_messages += 1,
             SentimentLabel::Negative => entry.negative_messages += 1,
@@ -193,13 +178,18 @@ pub fn timeline(messages: &[MessageRecord], bucket_secs: i64) -> Vec<TimelineBuc
 }
 
 pub fn extract_question(content: &str) -> Option<String> {
+    let config = default_tag_config();
+    extract_question_with_config(content, &config)
+}
+
+pub fn extract_question_with_config(content: &str, config: &TagConfig) -> Option<String> {
     let trimmed = content.trim();
     if trimmed.chars().count() < 3 || trimmed.chars().count() > 80 {
         return None;
     }
     let is_question = trimmed.contains('?')
         || trimmed.contains('？')
-        || QUESTION_HINTS.iter().any(|hint| trimmed.contains(hint));
+        || config.question_hints.iter().any(|hint| trimmed.contains(hint));
     if !is_question {
         return None;
     }
@@ -213,7 +203,7 @@ pub fn extract_question(content: &str) -> Option<String> {
         .replace('/', " ")
         .replace('\\', " ")
         .replace('\n', " ");
-    for prefix in ["主播", "请问", "我想问", "想问下", "想问问"] {
+    for prefix in &config.question_prefixes {
         normalized = normalized.trim_start_matches(prefix).trim().to_string();
     }
 
@@ -232,13 +222,20 @@ pub fn extract_question(content: &str) -> Option<String> {
 }
 
 pub fn classify_sentiment(content: &str) -> SentimentLabel {
-    let positive_hits = POSITIVE_WORDS
+    let config = default_tag_config();
+    classify_sentiment_with_config(content, &config)
+}
+
+pub fn classify_sentiment_with_config(content: &str, config: &TagConfig) -> SentimentLabel {
+    let positive_hits = config
+        .positive_words
         .iter()
-        .filter(|word| content.contains(**word))
+        .filter(|word| content.contains(word.as_str()))
         .count();
-    let negative_hits = NEGATIVE_WORDS
+    let negative_hits = config
+        .negative_words
         .iter()
-        .filter(|word| content.contains(**word))
+        .filter(|word| content.contains(word.as_str()))
         .count();
 
     if negative_hits > positive_hits {
@@ -259,16 +256,21 @@ pub fn sentiment_label_text(label: SentimentLabel) -> &'static str {
 }
 
 pub fn question_labels(content: &str) -> Vec<String> {
-    if extract_question(content).is_none() {
+    let config = default_tag_config();
+    question_labels_with_config(content, &config)
+}
+
+pub fn question_labels_with_config(content: &str, config: &TagConfig) -> Vec<String> {
+    if extract_question_with_config(content, config).is_none() {
         return Vec::new();
     }
 
     let mut labels = Vec::new();
-    push_label_if_any(&mut labels, content, PRICE_HINTS, "price");
-    push_label_if_any(&mut labels, content, SHIPPING_HINTS, "shipping");
-    push_label_if_any(&mut labels, content, PRODUCT_HINTS, "product");
-    push_label_if_any(&mut labels, content, TIME_HINTS, "time");
-    push_label_if_any(&mut labels, content, USAGE_HINTS, "usage");
+    for rule in &config.question_labels {
+        if rule.hints.iter().any(|hint| content.contains(hint)) {
+            labels.push(rule.label.clone());
+        }
+    }
     if labels.is_empty() {
         labels.push("general".to_string());
     }
@@ -305,12 +307,6 @@ fn keyword_counts(map: HashMap<String, usize>, limit: usize) -> Vec<KeywordCount
     });
     items.truncate(limit);
     items
-}
-
-fn push_label_if_any(labels: &mut Vec<String>, content: &str, hints: &[&str], label: &str) {
-    if hints.iter().any(|hint| content.contains(hint)) {
-        labels.push(label.to_string());
-    }
 }
 
 #[cfg(test)]

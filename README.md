@@ -42,7 +42,7 @@ cargo run -p bili_cli -- search "普洱" --db danmaku.db --room-id 30263297 --li
 启动 API 服务：
 
 ```bash
-cargo run -p bili_server -- --db danmaku.db --addr 127.0.0.1:3000 --model-dir models
+cargo run -p bili_server -- --db danmaku.db --addr 127.0.0.1:3000 --model-dir models --tag-config tag-config.json
 ```
 
 命令行跑 embedding 聚类：
@@ -67,6 +67,8 @@ cargo run -p bili_cli -- cluster \
 - `GET /api/analysis/clusters`
 - `GET /api/models`
 - `POST /api/models/download`
+- `GET /api/config/tags`
+- `PUT /api/config/tags`
 
 常用参数：
 
@@ -97,6 +99,8 @@ cargo run -p bili_cli -- cluster \
 }
 ```
 
+标签配置接口返回/保存的是完整 JSON，服务启动时如果 `tag-config.json` 不存在会自动生成默认配置。
+
 ## 前端运行
 
 ```bash
@@ -111,6 +115,7 @@ npm run dev
 
 - embedding 聚类依赖本地可访问的 `tokenizer.json` 与中文 embedding ONNX 模型
 - 前端模型分析页支持从 Hugging Face 下载模型到本地 `model-dir`，并从本地列表中直接选择
+- 前端提供“标签配置”页面，可直接编辑 `tag-config.json` 对应的规则 JSON
 - 私有仓库可通过 `HF_TOKEN` 或 `HUGGINGFACE_TOKEN` 环境变量透传认证
 - `ort` 采用动态加载模式，运行时需要可用的 ONNX Runtime 动态库
 - `sent_at` 统一按毫秒时间戳处理
