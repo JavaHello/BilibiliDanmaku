@@ -253,6 +253,20 @@ h1 {
   font-size: 13px;
 }
 
+.pagination-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 16px;
+  color: var(--muted);
+}
+
+.pagination-actions {
+  display: flex;
+  gap: 10px;
+}
+
 .sentiment-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -361,5 +375,10 @@ h1 {
 
   .timeline-item.large {
     grid-template-columns: 1fr;
+  }
+
+  .pagination-toolbar {
+    flex-direction: column;
+    align-items: flex-start;
   }
 }

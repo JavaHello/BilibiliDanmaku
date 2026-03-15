@@ -32,6 +32,8 @@ function percent(value) {
 export default function App() {
   const [filters, setFilters] = useState(initialFilters);
   const [page, setPage] = useState("overview");
+  const [messagePage, setMessagePage] = useState(1);
+  const [messageHasNextPage, setMessageHasNextPage] = useState(false);
   const [overview, setOverview] = useState(null);
   const [questions, setQuestions] = useState([]);
   const [sentiment, setSentiment] = useState(null);
@@ -46,16 +48,23 @@ export default function App() {
     setLoading(true);
     setError("");
     try {
+      const messagePageSize = Math.max(Number(filters.limit) || 20, 1);
+      const messageOffset = (messagePage - 1) * messagePageSize;
       const [overviewData, messageData, questionData, sentimentData, timelineData] =
         await Promise.all([
           fetchOverview(filters),
-          fetchMessages(filters),
+          fetchMessages({
+            ...filters,
+            limit: messagePageSize + 1,
+            offset: messageOffset
+          }),
           fetchTopQuestions(filters),
           fetchSentiment(filters),
           fetchTimeline(filters)
         ]);
       setOverview(overviewData);
-      setMessages(messageData);
+      setMessages(messageData.slice(0, messagePageSize));
+      setMessageHasNextPage(messageData.length > messagePageSize);
       setQuestions(questionData);
       setSentiment(sentimentData);
       setTimeline(timelineData);
@@ -69,6 +78,14 @@ export default function App() {
   useEffect(() => {
     load();
   }, []);
+
+  useEffect(() => {
+    setMessagePage(1);
+  }, [filters.room_id, filters.query, filters.exclude_keywords, filters.start_ts, filters.end_ts, filters.limit]);
+
+  useEffect(() => {
+    load();
+  }, [messagePage]);
 
   useEffect(() => {
     return () => {
@@ -156,7 +173,10 @@ export default function App() {
             </button>
             <button
               className={page === "messages" ? "tab-button active" : "tab-button"}
-              onClick={() => setPage("messages")}
+              onClick={() => {
+                setPage("messages");
+                setMessagePage(1);
+              }}
             >
               弹幕明细
             </button>
@@ -381,6 +401,25 @@ export default function App() {
             <div className="panel-header">
               <h2>弹幕明细</h2>
               <span>独立页面 / 模糊搜索 / 时间过滤</span>
+            </div>
+            <div className="pagination-toolbar">
+              <span>第 {messagePage} 页</span>
+              <div className="pagination-actions">
+                <button
+                  className="secondary-button"
+                  onClick={() => setMessagePage((pageNo) => Math.max(pageNo - 1, 1))}
+                  disabled={messagePage === 1}
+                >
+                  上一页
+                </button>
+                <button
+                  className="secondary-button"
+                  onClick={() => setMessagePage((pageNo) => pageNo + 1)}
+                  disabled={!messageHasNextPage}
+                >
+                  下一页
+                </button>
+              </div>
             </div>
             <div className="message-list">
               {messages.map((message) => (

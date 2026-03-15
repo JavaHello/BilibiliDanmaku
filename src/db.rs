@@ -211,17 +211,22 @@ pub fn recent_messages(
 
 pub fn list_messages(conn: &Connection, filter: &MessageFilter) -> Result<Vec<MessageRecord>> {
     let excluded = parse_excluded_keywords(filter.exclude_keywords.as_deref());
+    let limit = filter.limit.unwrap_or(100);
+    let offset = filter.offset.unwrap_or(0);
 
     if let Some(query) = filter.query.as_deref() {
+        let search_limit = limit.saturating_add(offset);
         let ids = search_messages(
             conn,
             query,
             filter.room_id,
             filter.username.as_deref(),
-            filter.limit.unwrap_or(100),
+            search_limit.max(1),
         )?
         .into_iter()
         .filter(|row| !contains_excluded_keyword(&row.content, &excluded))
+        .skip(offset)
+        .take(limit)
         .map(|row| row.id)
         .collect::<Vec<_>>();
 
@@ -244,8 +249,8 @@ pub fn list_messages(conn: &Connection, filter: &MessageFilter) -> Result<Vec<Me
         return Ok(apply_excluded_keywords(rows, &excluded));
     }
 
-    let limit = filter.limit.unwrap_or(100) as i64;
-    let offset = filter.offset.unwrap_or(0) as i64;
+    let limit = limit as i64;
+    let offset = offset as i64;
     let start_ts = filter.start_ts.map(normalize_input_ts);
     let end_ts = filter.end_ts.map(normalize_input_ts);
 
@@ -393,5 +398,28 @@ mod tests {
 
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].content, "这是哪一年的普洱呀");
+    }
+
+    #[test]
+    fn list_messages_supports_offset_when_searching() {
+        let conn = Connection::open_in_memory().expect("open in-memory db");
+        init_schema(&conn).expect("create schema");
+        seed(&conn, "普洱 A");
+        seed(&conn, "普洱 B");
+        seed(&conn, "普洱 C");
+
+        let rows = list_messages(
+            &conn,
+            &MessageFilter {
+                room_id: Some(1),
+                query: Some("普洱".into()),
+                limit: Some(1),
+                offset: Some(1),
+                ..MessageFilter::default()
+            },
+        )
+        .expect("list messages");
+
+        assert_eq!(rows.len(), 1);
     }
 }
