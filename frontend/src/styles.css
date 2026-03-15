@@ -1,0 +1,365 @@
+@import url("https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=Noto+Sans+SC:wght@400;500;700&display=swap");
+
+:root {
+  color-scheme: light;
+  --bg: #f2ede2;
+  --panel: rgba(255, 252, 247, 0.82);
+  --panel-border: rgba(72, 45, 22, 0.12);
+  --text: #1d160f;
+  --muted: #665749;
+  --accent: #c65124;
+  --accent-soft: #ffd2ba;
+  --positive: #2d8f5b;
+  --neutral: #c4a34d;
+  --negative: #b43d2a;
+  --shadow: 0 18px 48px rgba(60, 38, 21, 0.12);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background:
+    radial-gradient(circle at top left, rgba(244, 189, 151, 0.5), transparent 34%),
+    radial-gradient(circle at top right, rgba(234, 211, 122, 0.35), transparent 22%),
+    linear-gradient(180deg, #f6f1e7 0%, #efe5d4 100%);
+  color: var(--text);
+  font-family: "Noto Sans SC", sans-serif;
+}
+
+.page-shell {
+  max-width: 1360px;
+  margin: 0 auto;
+  padding: 36px 20px 64px;
+}
+
+.hero,
+.filters,
+.dashboard-grid,
+.content-grid {
+  margin-bottom: 24px;
+}
+
+.hero {
+  display: flex;
+  justify-content: space-between;
+  gap: 24px;
+  align-items: end;
+}
+
+.hero-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: end;
+  gap: 14px;
+}
+
+.action-row {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.page-tabs {
+  display: inline-flex;
+  gap: 8px;
+  padding: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.7);
+  border: 1px solid var(--panel-border);
+}
+
+.tab-button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 10px 16px;
+  border-radius: 999px;
+  cursor: pointer;
+  font-family: "Space Grotesk", sans-serif;
+}
+
+.tab-button.active {
+  background: linear-gradient(135deg, #fff3ea, #ffd4b8);
+  color: var(--accent);
+}
+
+.eyebrow,
+h1,
+h2,
+h3,
+.rank,
+.primary-button {
+  font-family: "Space Grotesk", sans-serif;
+}
+
+.eyebrow {
+  margin: 0 0 8px;
+  color: var(--accent);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-size: 12px;
+}
+
+h1 {
+  margin: 0;
+  font-size: clamp(36px, 6vw, 64px);
+  line-height: 0.96;
+}
+
+.subtitle {
+  max-width: 760px;
+  color: var(--muted);
+}
+
+.primary-button {
+  border: 0;
+  border-radius: 999px;
+  padding: 14px 22px;
+  background: linear-gradient(135deg, #d55a27, #f38c41);
+  color: white;
+  box-shadow: var(--shadow);
+  cursor: pointer;
+}
+
+.secondary-button {
+  border: 1px solid rgba(78, 49, 21, 0.14);
+  border-radius: 999px;
+  padding: 14px 22px;
+  background: rgba(255, 255, 255, 0.72);
+  color: var(--text);
+  cursor: pointer;
+  font-family: "Space Grotesk", sans-serif;
+}
+
+.secondary-button.active {
+  background: linear-gradient(135deg, #ffe4cf, #ffd1b8);
+  color: var(--accent);
+}
+
+.filters,
+.panel {
+  backdrop-filter: blur(14px);
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  box-shadow: var(--shadow);
+}
+
+.filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 14px;
+  padding: 16px;
+  border-radius: 24px;
+}
+
+.filters label {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.filters input {
+  border: 1px solid rgba(78, 49, 21, 0.12);
+  background: rgba(255, 255, 255, 0.76);
+  border-radius: 14px;
+  padding: 11px 12px;
+  color: var(--text);
+}
+
+.dashboard-grid,
+.content-grid {
+  display: grid;
+  gap: 20px;
+}
+
+.dashboard-grid {
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+}
+
+.content-grid {
+  grid-template-columns: 1.1fr 1fr;
+}
+
+.single-focus {
+  grid-template-columns: 1fr;
+}
+
+.panel {
+  border-radius: 28px;
+  padding: 20px;
+}
+
+.panel-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.panel-header h2 {
+  margin: 0;
+}
+
+.panel-header span,
+.message-meta,
+.meta,
+.stat-panel span {
+  color: var(--muted);
+}
+
+.stat-panel strong {
+  display: block;
+  margin-top: 8px;
+  font-size: 32px;
+}
+
+.question-list,
+.message-list,
+.timeline-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.question-item,
+.message-item,
+.timeline-item {
+  padding: 14px 16px;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.62);
+}
+
+.question-item h3 {
+  margin: 4px 0 0;
+}
+
+.rank {
+  color: var(--accent);
+}
+
+.meta,
+.message-meta {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.sentiment-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+}
+
+.sentiment-grid ul {
+  margin: 8px 0 0;
+  padding-left: 18px;
+}
+
+.timeline-bars {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  min-height: 10px;
+}
+
+.timeline-bars.stacked {
+  min-height: 14px;
+}
+
+.bar {
+  display: inline-block;
+  height: 8px;
+  border-radius: 999px;
+}
+
+.bar.positive {
+  background: var(--positive);
+}
+
+.bar.neutral {
+  background: var(--neutral);
+}
+
+.bar.negative {
+  background: var(--negative);
+}
+
+.timeline-page {
+  display: grid;
+  gap: 20px;
+}
+
+.timeline-hero-panel {
+  padding: 24px;
+}
+
+.timeline-list.large {
+  gap: 16px;
+}
+
+.timeline-item.large {
+  display: grid;
+  grid-template-columns: minmax(180px, 260px) 1fr auto;
+  align-items: center;
+  gap: 18px;
+}
+
+.timeline-summary p,
+.timeline-metrics {
+  color: var(--muted);
+}
+
+.timeline-metrics {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.error-banner {
+  margin-bottom: 24px;
+  padding: 12px 16px;
+  border-radius: 16px;
+  background: rgba(180, 61, 42, 0.12);
+  color: var(--negative);
+}
+
+.stream-banner {
+  margin-bottom: 24px;
+  padding: 12px 16px;
+  border-radius: 16px;
+  background: rgba(45, 143, 91, 0.12);
+  color: var(--positive);
+}
+
+@media (max-width: 960px) {
+  .hero {
+    flex-direction: column;
+    align-items: start;
+  }
+
+  .hero-actions {
+    align-items: start;
+  }
+
+  .content-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .sentiment-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .timeline-item.large {
+    grid-template-columns: 1fr;
+  }
+}
