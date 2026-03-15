@@ -1,18 +1,15 @@
-use std::{net::SocketAddr, path::PathBuf};
+use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use bili_danmaku_archiver::{
-    api,
-    bilibili::{record_live, resolve_room},
-    db::{insert_message, open_database, recent_messages, search_messages},
-};
+use bili_core::db::{insert_message, open_database, recent_messages, search_messages};
+use bili_live::{record_live, resolve_room};
 use clap::{Args, Parser, Subcommand};
 use reqwest::header::{HeaderMap, HeaderValue, REFERER, USER_AGENT};
 use tracing_subscriber::{EnvFilter, fmt};
 
 #[derive(Parser, Debug)]
-#[command(name = "bili_danmaku_archiver")]
-#[command(about = "Record bilibili live danmaku, query history, and serve analysis APIs")]
+#[command(name = "bili_cli")]
+#[command(about = "Record bilibili live danmaku and query history")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -23,7 +20,6 @@ enum Command {
     Record(RecordArgs),
     Search(SearchArgs),
     Recent(RecentArgs),
-    Serve(ServeArgs),
 }
 
 #[derive(Args, Debug)]
@@ -61,14 +57,6 @@ struct RecentArgs {
     limit: usize,
 }
 
-#[derive(Args, Debug)]
-struct ServeArgs {
-    #[arg(long, default_value = "127.0.0.1:3000")]
-    addr: SocketAddr,
-    #[arg(long, default_value = "danmaku.db")]
-    db: PathBuf,
-}
-
 #[tokio::main]
 async fn main() -> Result<()> {
     init_tracing();
@@ -78,7 +66,6 @@ async fn main() -> Result<()> {
         Command::Record(args) => run_record(args).await,
         Command::Search(args) => run_search(args),
         Command::Recent(args) => run_recent(args),
-        Command::Serve(args) => run_server(args).await,
     }
 }
 
@@ -148,16 +135,11 @@ fn run_recent(args: RecentArgs) -> Result<()> {
     Ok(())
 }
 
-async fn run_server(args: ServeArgs) -> Result<()> {
-    tracing::info!("serving api on {}", args.addr);
-    api::serve(args.addr, args.db).await
-}
-
 fn build_http_client() -> Result<reqwest::Client> {
     let mut headers = HeaderMap::new();
     headers.insert(
         USER_AGENT,
-        HeaderValue::from_static("Mozilla/5.0 bili_danmaku_archiver/0.1"),
+        HeaderValue::from_static("Mozilla/5.0 bili_cli/0.1"),
     );
     headers.insert(
         REFERER,
@@ -171,7 +153,7 @@ fn build_http_client() -> Result<reqwest::Client> {
 }
 
 fn init_tracing() {
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("bili_danmaku_archiver=info,tower_http=info"));
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("bili_cli=info"));
     let _ = fmt().with_env_filter(filter).try_init();
 }

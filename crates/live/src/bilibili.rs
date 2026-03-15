@@ -3,6 +3,7 @@ use std::io::Read;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
+use bili_core::models::DanmakuRecord;
 use brotli::Decompressor;
 use bytes::{Buf, BufMut, BytesMut};
 use flate2::read::ZlibDecoder;
@@ -13,8 +14,6 @@ use serde_json::{Value, json};
 use tokio::time::interval;
 use tokio_tungstenite::{connect_async, tungstenite::protocol::Message};
 use url::form_urlencoded;
-
-use crate::models::DanmakuRecord;
 
 const HEADER_LEN: usize = 16;
 const OP_HEARTBEAT: u32 = 2;

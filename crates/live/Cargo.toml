@@ -1,0 +1,19 @@
+[package]
+name = "bili_live"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+brotli.workspace = true
+bytes.workspace = true
+flate2.workspace = true
+futures-util.workspace = true
+md5.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+url.workspace = true
+bili_core = { path = "../core" }

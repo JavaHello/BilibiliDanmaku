@@ -4,20 +4,22 @@ use anyhow::Result;
 use axum::{
     Json, Router,
     extract::{Query, State},
-    response::sse::{Event, KeepAlive, Sse},
+    response::{
+        IntoResponse,
+        sse::{Event, KeepAlive, Sse},
+    },
     routing::get,
 };
-use futures_util::stream::unfold;
-use serde::Deserialize;
-use tower_http::cors::{Any, CorsLayer};
-
-use crate::{
+use bili_core::{
     analysis, db,
     models::{
         AnalysisOverview, MessageFilter, QuestionInsight, RealtimeAnalysisFrame,
         SentimentBreakdown, TimelineBucket,
     },
 };
+use futures_util::stream::unfold;
+use serde::Deserialize;
+use tower_http::cors::{Any, CorsLayer};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -56,7 +58,7 @@ async fn health() -> Json<serde_json::Value> {
 async fn messages(
     State(state): State<AppState>,
     Query(filter): Query<MessageFilter>,
-) -> Result<Json<Vec<crate::models::MessageRecord>>, ApiError> {
+) -> Result<Json<Vec<bili_core::models::MessageRecord>>, ApiError> {
     let conn = db::open_database(&state.db_path).map_err(ApiError::internal)?;
     let rows = db::list_messages(&conn, &filter).map_err(ApiError::internal)?;
     Ok(Json(rows))
@@ -93,7 +95,7 @@ async fn timeline(
     )))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Clone)]
 struct AnalysisQuery {
     room_id: Option<i64>,
     query: Option<String>,
@@ -233,15 +235,6 @@ fn build_realtime_frame(state: &AppState, query: &RealtimeQuery) -> Result<Realt
     })
 }
 
-fn now_ts_ms() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as i64
-}
-
 pub struct ApiError {
     message: String,
     status: axum::http::StatusCode,
@@ -256,7 +249,7 @@ impl ApiError {
     }
 }
 
-impl axum::response::IntoResponse for ApiError {
+impl IntoResponse for ApiError {
     fn into_response(self) -> axum::response::Response {
         (
             self.status,
@@ -266,4 +259,13 @@ impl axum::response::IntoResponse for ApiError {
         )
             .into_response()
     }
+}
+
+fn now_ts_ms() -> i64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
 }
