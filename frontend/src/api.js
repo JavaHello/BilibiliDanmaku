@@ -38,6 +38,29 @@ export function fetchTimeline(filters) {
   return request("/api/messages/timeline", filters);
 }
 
+export function fetchClusters(filters) {
+  return request("/api/analysis/clusters", filters);
+}
+
+export function fetchLocalModels() {
+  return request("/api/models");
+}
+
+export async function downloadModel(payload) {
+  const response = await fetch("/api/models/download", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(payload)
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    throw new Error(payload.error || `Request failed: ${response.status}`);
+  }
+  return response.json();
+}
+
 export function openRealtimeAnalysisStream(filters, handlers) {
   const url = new URL("/api/analysis/stream", window.location.origin);
   applyParams(url, filters);

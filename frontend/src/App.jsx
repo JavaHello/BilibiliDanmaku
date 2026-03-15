@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
 import {
+  downloadModel,
+  fetchClusters,
+  fetchLocalModels,
   fetchMessages,
   fetchOverview,
   fetchSentiment,
@@ -17,8 +20,52 @@ const initialFilters = {
   bucket_secs: 300,
   realtime_window_secs: 300,
   realtime_interval_secs: 5,
-  limit: 200
+  limit: 200,
+  tokenizer_path: "",
+  model_path: "",
+  cluster_k: 8,
+  cluster_samples: 3,
+  cluster_max_len: 32,
+  hf_repo_id: "",
+  hf_revision: "main",
+  hf_model_file: "model.onnx",
+  hf_tokenizer_file: "tokenizer.json"
 };
+
+const recommendedModels = [
+  {
+    name: "bge-small-zh-v1.5",
+    repo_id: "Xenova/bge-small-zh-v1.5",
+    revision: "main",
+    model_file: "onnx/model.onnx",
+    tokenizer_file: "tokenizer.json",
+    description: "中文优先，体积较小，适合先验证聚类链路。"
+  },
+  {
+    name: "bge-base-zh-v1.5",
+    repo_id: "Xenova/bge-base-zh-v1.5",
+    revision: "main",
+    model_file: "onnx/model.onnx",
+    tokenizer_file: "tokenizer.json",
+    description: "中文效果和容量更均衡，适合常规分析。"
+  },
+  {
+    name: "bge-large-zh-v1.5",
+    repo_id: "Xenova/bge-large-zh-v1.5",
+    revision: "main",
+    model_file: "onnx/model.onnx",
+    tokenizer_file: "tokenizer.json",
+    description: "中文表达能力更强，但模型更大，CPU 更慢。"
+  },
+  {
+    name: "text2vec-base-chinese",
+    repo_id: "shibing624/text2vec-base-chinese",
+    revision: "main",
+    model_file: "onnx/model_O4.onnx",
+    tokenizer_file: "onnx/tokenizer.json",
+    description: "常见中文 embedding 模型，仓库内提供多个 ONNX 版本。"
+  }
+];
 
 function formatTime(ts) {
   if (!ts) return "-";
@@ -38,8 +85,11 @@ export default function App() {
   const [questions, setQuestions] = useState([]);
   const [sentiment, setSentiment] = useState(null);
   const [timeline, setTimeline] = useState([]);
+  const [clusters, setClusters] = useState(null);
   const [messages, setMessages] = useState([]);
+  const [localModels, setLocalModels] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [modelDownloading, setModelDownloading] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [streamInfo, setStreamInfo] = useState(null);
   const [error, setError] = useState("");
@@ -50,24 +100,46 @@ export default function App() {
     try {
       const messagePageSize = Math.max(Number(filters.limit) || 20, 1);
       const messageOffset = (messagePage - 1) * messagePageSize;
-      const [overviewData, messageData, questionData, sentimentData, timelineData] =
-        await Promise.all([
-          fetchOverview(filters),
-          fetchMessages({
-            ...filters,
-            limit: messagePageSize + 1,
-            offset: messageOffset
-          }),
-          fetchTopQuestions(filters),
-          fetchSentiment(filters),
-          fetchTimeline(filters)
-        ]);
+      const requests = [
+        fetchOverview(filters),
+        fetchMessages({
+          ...filters,
+          limit: messagePageSize + 1,
+          offset: messageOffset
+        }),
+        fetchTopQuestions(filters),
+        fetchSentiment(filters),
+        fetchTimeline(filters)
+      ];
+      const shouldLoadClusters =
+        page === "model" && filters.tokenizer_path && filters.model_path;
+      if (shouldLoadClusters) {
+        requests.push(
+          fetchClusters({
+            room_id: filters.room_id,
+            query: filters.query,
+            exclude_keywords: filters.exclude_keywords,
+            start_ts: filters.start_ts,
+            end_ts: filters.end_ts,
+            limit: filters.limit,
+            tokenizer_path: filters.tokenizer_path,
+            model_path: filters.model_path,
+            k: filters.cluster_k,
+            samples: filters.cluster_samples,
+            max_len: filters.cluster_max_len
+          })
+        );
+      }
+
+      const results = await Promise.all(requests);
+      const [overviewData, messageData, questionData, sentimentData, timelineData, clusterData] = results;
       setOverview(overviewData);
       setMessages(messageData.slice(0, messagePageSize));
       setMessageHasNextPage(messageData.length > messagePageSize);
       setQuestions(questionData);
       setSentiment(sentimentData);
       setTimeline(timelineData);
+      setClusters(shouldLoadClusters ? clusterData : null);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -80,12 +152,22 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    refreshLocalModels();
+  }, []);
+
+  useEffect(() => {
     setMessagePage(1);
   }, [filters.room_id, filters.query, filters.exclude_keywords, filters.start_ts, filters.end_ts, filters.limit]);
 
   useEffect(() => {
     load();
   }, [messagePage]);
+
+  useEffect(() => {
+    if (page === "model" || page === "overview" || page === "timeline" || page === "messages") {
+      load();
+    }
+  }, [page]);
 
   useEffect(() => {
     return () => {
@@ -137,6 +219,59 @@ export default function App() {
     setStreaming(true);
   }
 
+  async function refreshLocalModels() {
+    try {
+      const items = await fetchLocalModels();
+      setLocalModels(items);
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  async function handleDownloadModel() {
+    setModelDownloading(true);
+    setError("");
+    try {
+      const item = await downloadModel({
+        repo_id: filters.hf_repo_id,
+        revision: filters.hf_revision,
+        model_file: filters.hf_model_file,
+        tokenizer_file: filters.hf_tokenizer_file
+      });
+      await refreshLocalModels();
+      setFilters((current) => ({
+        ...current,
+        tokenizer_path: item.tokenizer_path,
+        model_path: item.model_path
+      }));
+      if (page === "model") {
+        await load();
+      }
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setModelDownloading(false);
+    }
+  }
+
+  function selectLocalModel(item) {
+    setFilters((current) => ({
+      ...current,
+      tokenizer_path: item.tokenizer_path,
+      model_path: item.model_path
+    }));
+  }
+
+  function applyRecommendedModel(item) {
+    setFilters((current) => ({
+      ...current,
+      hf_repo_id: item.repo_id,
+      hf_revision: item.revision,
+      hf_model_file: item.model_file,
+      hf_tokenizer_file: item.tokenizer_file
+    }));
+  }
+
   return (
     <main className="page-shell">
       <section className="hero">
@@ -147,14 +282,18 @@ export default function App() {
               ? "弹幕问题分析面板"
               : page === "timeline"
                 ? "弹幕时间轴页面"
-                : "弹幕明细页面"}
+                : page === "model"
+                  ? "模型分析页面"
+                  : "弹幕明细页面"}
           </h1>
           <p className="subtitle">
             {page === "overview"
-              ? "聚合用户最关注的问题，观察情绪倾向，并支持模糊搜索。"
+              ? "聚合用户最关注的问题，观察情绪倾向，并支持实时规则分析。"
               : page === "timeline"
                 ? "按时间查看弹幕密度、问题波峰和情绪变化。"
-                : "单独查看弹幕明细，按关键词、时间和排除词过滤。"}
+                : page === "model"
+                  ? "基于 ONNX embedding 的语义聚类页面，查看弹幕簇、关键词和样本近邻。"
+                  : "单独查看弹幕明细，按关键词、时间和排除词过滤。"}
           </p>
         </div>
         <div className="hero-actions">
@@ -170,6 +309,12 @@ export default function App() {
               onClick={() => setPage("timeline")}
             >
               时间轴
+            </button>
+            <button
+              className={page === "model" ? "tab-button active" : "tab-button"}
+              onClick={() => setPage("model")}
+            >
+              模型分析
             </button>
             <button
               className={page === "messages" ? "tab-button active" : "tab-button"}
@@ -263,6 +408,46 @@ export default function App() {
             type="number"
             value={filters.limit}
             onChange={(e) => setFilters({ ...filters, limit: e.target.value })}
+          />
+        </label>
+        <label>
+          Tokenizer 路径
+          <input
+            value={filters.tokenizer_path}
+            onChange={(e) => setFilters({ ...filters, tokenizer_path: e.target.value })}
+            placeholder="/path/to/tokenizer.json"
+          />
+        </label>
+        <label>
+          ONNX 模型路径
+          <input
+            value={filters.model_path}
+            onChange={(e) => setFilters({ ...filters, model_path: e.target.value })}
+            placeholder="/path/to/model.onnx"
+          />
+        </label>
+        <label>
+          聚类数 K
+          <input
+            type="number"
+            value={filters.cluster_k}
+            onChange={(e) => setFilters({ ...filters, cluster_k: e.target.value })}
+          />
+        </label>
+        <label>
+          聚类样本数
+          <input
+            type="number"
+            value={filters.cluster_samples}
+            onChange={(e) => setFilters({ ...filters, cluster_samples: e.target.value })}
+          />
+        </label>
+        <label>
+          Embedding Max Len
+          <input
+            type="number"
+            value={filters.cluster_max_len}
+            onChange={(e) => setFilters({ ...filters, cluster_max_len: e.target.value })}
           />
         </label>
       </section>
@@ -393,6 +578,177 @@ export default function App() {
                 </div>
               ))}
             </div>
+          </article>
+        </section>
+      ) : page === "model" ? (
+        <section className="content-grid single-focus">
+          <article className="panel">
+            <div className="panel-header">
+              <h2>模型下载与选择</h2>
+              <span>{localModels.length} 个本地模型</span>
+            </div>
+            <div className="recommend-list">
+              {recommendedModels.map((item) => (
+                <div className="recommend-card" key={item.repo_id}>
+                  <div>
+                    <h3>{item.name}</h3>
+                    <div className="meta">
+                      <span>{item.repo_id}</span>
+                      <span>{item.model_file}</span>
+                    </div>
+                    <p className="path-text">{item.description}</p>
+                  </div>
+                  <button className="secondary-button" onClick={() => applyRecommendedModel(item)}>
+                    使用推荐配置
+                  </button>
+                </div>
+              ))}
+            </div>
+            <div className="model-hub-grid">
+              <div className="model-download-form">
+                <label>
+                  Hugging Face Repo
+                  <input
+                    value={filters.hf_repo_id}
+                    onChange={(e) => setFilters({ ...filters, hf_repo_id: e.target.value })}
+                    placeholder="如 sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+                  />
+                </label>
+                <label>
+                  Revision
+                  <input
+                    value={filters.hf_revision}
+                    onChange={(e) => setFilters({ ...filters, hf_revision: e.target.value })}
+                    placeholder="main"
+                  />
+                </label>
+                <label>
+                  ONNX 文件
+                  <input
+                    value={filters.hf_model_file}
+                    onChange={(e) => setFilters({ ...filters, hf_model_file: e.target.value })}
+                    placeholder="onnx/model.onnx"
+                  />
+                </label>
+                <label>
+                  Tokenizer 文件
+                  <input
+                    value={filters.hf_tokenizer_file}
+                    onChange={(e) => setFilters({ ...filters, hf_tokenizer_file: e.target.value })}
+                    placeholder="tokenizer.json"
+                  />
+                </label>
+                <div className="action-row">
+                  <button
+                    className="primary-button"
+                    onClick={handleDownloadModel}
+                    disabled={modelDownloading || !filters.hf_repo_id}
+                  >
+                    {modelDownloading ? "下载中..." : "下载到本地"}
+                  </button>
+                  <button className="secondary-button" onClick={refreshLocalModels}>
+                    刷新本地列表
+                  </button>
+                </div>
+              </div>
+              <div className="local-models">
+                {localModels.length ? (
+                  localModels.map((item) => (
+                    <div className="local-model-item" key={`${item.repo_id}-${item.revision}-${item.downloaded_at}`}>
+                      <div>
+                        <h3>{item.repo_id}</h3>
+                        <div className="meta">
+                          <span>{item.revision}</span>
+                          <span>{formatTime(item.downloaded_at)}</span>
+                        </div>
+                        <p className="path-text">{item.model_path}</p>
+                        <p className="path-text">{item.tokenizer_path}</p>
+                      </div>
+                      <button className="secondary-button" onClick={() => selectLocalModel(item)}>
+                        使用这组模型
+                      </button>
+                    </div>
+                  ))
+                ) : (
+                  <div className="empty-state">
+                    <p>还没有本地模型。下载后会自动写入本地目录，并可直接选择。</p>
+                  </div>
+                )}
+              </div>
+            </div>
+          </article>
+          <article className="panel">
+            <div className="panel-header">
+              <h2>ONNX 语义分析</h2>
+              <span>
+                {clusters
+                  ? `${clusters.cluster_count} 个簇 / ${clusters.embedded_messages} 条 embedding / ${clusters.embedding_dim} 维`
+                  : "填写模型路径后可用"}
+              </span>
+            </div>
+            {clusters ? (
+              <div className="cluster-list">
+                {clusters.clusters.map((cluster) => (
+                  <div className="cluster-card" key={cluster.cluster_id}>
+                    <div className="cluster-summary">
+                      <div>
+                        <span className="rank">Cluster #{cluster.cluster_id + 1}</span>
+                        <h3>{cluster.size} 条近邻弹幕</h3>
+                      </div>
+                      <div className="meta">
+                        <span>主导情绪 {cluster.dominant_sentiment}</span>
+                        <span>问题占比 {percent(cluster.question_ratio)}</span>
+                      </div>
+                    </div>
+                    <div className="cluster-grid">
+                      <div>
+                        <p className="cluster-label">关键词</p>
+                        <div className="token-row">
+                          {cluster.top_keywords.map((item) => (
+                            <span className="token-chip" key={`${cluster.cluster_id}-${item.keyword}`}>
+                              {item.keyword} x {item.count}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                      <div>
+                        <p className="cluster-label">问题标签</p>
+                        <div className="token-row">
+                          {(cluster.top_question_labels.length
+                            ? cluster.top_question_labels
+                            : [{ keyword: "none", count: 0 }]).map((item) => (
+                            <span className="token-chip subtle" key={`${cluster.cluster_id}-${item.keyword}-label`}>
+                              {item.keyword}
+                              {item.count ? ` x ${item.count}` : ""}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="sample-list">
+                      {cluster.samples.map((sample) => (
+                        <div className="sample-item" key={sample.message_id}>
+                          <div className="message-meta">
+                            <span>{sample.username}</span>
+                            <span>{formatTime(sample.sent_at)}</span>
+                            <span>dist {sample.distance.toFixed(3)}</span>
+                            <span>{sample.tag.sentiment}</span>
+                            {sample.tag.question_labels.map((label) => (
+                              <span className="tag-pill" key={`${sample.message_id}-${label}`}>{label}</span>
+                            ))}
+                          </div>
+                          <p>{sample.content}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="empty-state">
+                <p>输入 `tokenizer.json` 和 ONNX 模型路径后，模型分析页会展示 embedding 聚类、关键词和样本弹幕。</p>
+              </div>
+            )}
           </article>
         </section>
       ) : (

@@ -53,6 +53,11 @@ const QUESTION_HINTS: &[&str] = &[
     "咋样",
     "如何",
 ];
+const PRICE_HINTS: &[&str] = &["价格", "多少钱", "多钱", "优惠", "折扣", "券", "活动", "贵不贵"];
+const SHIPPING_HINTS: &[&str] = &["发货", "快递", "物流", "到货", "包邮", "几天到", "多久到"];
+const PRODUCT_HINTS: &[&str] = &["尺寸", "尺码", "口味", "成分", "材质", "型号", "版本", "功效"];
+const TIME_HINTS: &[&str] = &["几点", "几号", "多久", "什么时候", "多长时间", "啥时候"];
+const USAGE_HINTS: &[&str] = &["怎么用", "怎么吃", "咋用", "咋吃", "适合", "能不能", "可以吗"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SentimentLabel {
@@ -245,6 +250,31 @@ pub fn classify_sentiment(content: &str) -> SentimentLabel {
     }
 }
 
+pub fn sentiment_label_text(label: SentimentLabel) -> &'static str {
+    match label {
+        SentimentLabel::Positive => "positive",
+        SentimentLabel::Neutral => "neutral",
+        SentimentLabel::Negative => "negative",
+    }
+}
+
+pub fn question_labels(content: &str) -> Vec<String> {
+    if extract_question(content).is_none() {
+        return Vec::new();
+    }
+
+    let mut labels = Vec::new();
+    push_label_if_any(&mut labels, content, PRICE_HINTS, "price");
+    push_label_if_any(&mut labels, content, SHIPPING_HINTS, "shipping");
+    push_label_if_any(&mut labels, content, PRODUCT_HINTS, "product");
+    push_label_if_any(&mut labels, content, TIME_HINTS, "time");
+    push_label_if_any(&mut labels, content, USAGE_HINTS, "usage");
+    if labels.is_empty() {
+        labels.push("general".to_string());
+    }
+    labels
+}
+
 pub fn normalize_ts_ms(ts: i64) -> i64 {
     if ts < 1_000_000_000_000 {
         ts * 1000
@@ -275,6 +305,12 @@ fn keyword_counts(map: HashMap<String, usize>, limit: usize) -> Vec<KeywordCount
     });
     items.truncate(limit);
     items
+}
+
+fn push_label_if_any(labels: &mut Vec<String>, content: &str, hints: &[&str], label: &str) {
+    if hints.iter().any(|hint| content.contains(hint)) {
+        labels.push(label.to_string());
+    }
 }
 
 #[cfg(test)]
@@ -317,6 +353,19 @@ mod tests {
             SentimentLabel::Negative
         );
         assert_eq!(classify_sentiment("路过打卡"), SentimentLabel::Neutral);
+    }
+
+    #[test]
+    fn question_labels_works() {
+        assert_eq!(
+            question_labels("这个价格多少，多久发货？"),
+            vec![
+                "price".to_string(),
+                "shipping".to_string(),
+                "time".to_string()
+            ]
+        );
+        assert_eq!(question_labels("路过打卡"), Vec::<String>::new());
     }
 
     #[test]

@@ -19,6 +19,10 @@ Rust 编写的 Bilibili 直播弹幕采集与分析系统，使用 SQLite + FTS5
 - 按时间范围查看弹幕
 - 用户最关注问题 Top 排行
 - 基于规则词典的情绪分析
+- `tokenizers` 分词 + `ort` 跑中文 ONNX embedding
+- `ndarray` 存储向量并做 mean pooling
+- `linfa-clustering` KMeans 聚类
+- 基于规则的情绪与问题标签
 - 按时间桶聚合的弹幕时间轴
 
 ## 后端运行
@@ -38,7 +42,19 @@ cargo run -p bili_cli -- search "普洱" --db danmaku.db --room-id 30263297 --li
 启动 API 服务：
 
 ```bash
-cargo run -p bili_server -- --db danmaku.db --addr 127.0.0.1:3000
+cargo run -p bili_server -- --db danmaku.db --addr 127.0.0.1:3000 --model-dir models
+```
+
+命令行跑 embedding 聚类：
+
+```bash
+cargo run -p bili_cli -- cluster \
+  --db danmaku.db \
+  --room-id 30263297 \
+  --tokenizer /path/to/tokenizer.json \
+  --model /path/to/model.onnx \
+  --k 8 \
+  --limit 500
 ```
 
 ## API
@@ -48,6 +64,9 @@ cargo run -p bili_server -- --db danmaku.db --addr 127.0.0.1:3000
 - `GET /api/analysis/overview`
 - `GET /api/analysis/questions/top`
 - `GET /api/analysis/sentiment`
+- `GET /api/analysis/clusters`
+- `GET /api/models`
+- `POST /api/models/download`
 
 常用参数：
 
@@ -58,6 +77,25 @@ cargo run -p bili_server -- --db danmaku.db --addr 127.0.0.1:3000
 - `end_ts`
 - `limit`
 - `bucket_secs`
+
+聚类接口额外参数：
+
+- `tokenizer_path`
+- `model_path`
+- `k`
+- `max_len`
+- `samples`
+
+模型下载接口请求体：
+
+```json
+{
+  "repo_id": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+  "revision": "main",
+  "model_file": "onnx/model.onnx",
+  "tokenizer_file": "tokenizer.json"
+}
+```
 
 ## 前端运行
 
@@ -71,6 +109,9 @@ npm run dev
 
 ## 说明
 
-- 当前分析模块采用纯 Rust 规则与词典实现，没有引入外部模型
+- embedding 聚类依赖本地可访问的 `tokenizer.json` 与中文 embedding ONNX 模型
+- 前端模型分析页支持从 Hugging Face 下载模型到本地 `model-dir`，并从本地列表中直接选择
+- 私有仓库可通过 `HF_TOKEN` 或 `HUGGINGFACE_TOKEN` 环境变量透传认证
+- `ort` 采用动态加载模式，运行时需要可用的 ONNX Runtime 动态库
 - `sent_at` 统一按毫秒时间戳处理
 - 首次构建需要本机能够下载 Rust / npm 依赖

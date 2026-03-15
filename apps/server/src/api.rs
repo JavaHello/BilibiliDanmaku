@@ -8,26 +8,35 @@ use axum::{
         IntoResponse,
         sse::{Event, KeepAlive, Sse},
     },
-    routing::get,
+    routing::{get, post},
 };
 use bili_core::{
     analysis, db,
+    model_hub::{DownloadModelRequest, download_model_bundle, list_local_models},
     models::{
-        AnalysisOverview, MessageFilter, QuestionInsight, RealtimeAnalysisFrame,
-        SentimentBreakdown, TimelineBucket,
+        AnalysisOverview, ClusterOverview, LocalModelEntry, MessageFilter, QuestionInsight,
+        RealtimeAnalysisFrame, SentimentBreakdown, TimelineBucket,
     },
+    semantic::{ClusterAnalysisConfig, analyze_clusters},
 };
 use futures_util::stream::unfold;
+use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue, USER_AGENT};
 use serde::Deserialize;
 use tower_http::cors::{Any, CorsLayer};
 
 #[derive(Clone)]
 pub struct AppState {
     pub db_path: PathBuf,
+    pub model_dir: PathBuf,
+    pub http_client: reqwest::Client,
 }
 
-pub async fn serve(addr: SocketAddr, db_path: PathBuf) -> Result<()> {
-    let app = router(AppState { db_path });
+pub async fn serve(addr: SocketAddr, db_path: PathBuf, model_dir: PathBuf) -> Result<()> {
+    let app = router(AppState {
+        db_path,
+        model_dir,
+        http_client: build_http_client()?,
+    });
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app).await?;
     Ok(())
@@ -41,6 +50,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/analysis/overview", get(overview))
         .route("/api/analysis/questions/top", get(top_questions))
         .route("/api/analysis/sentiment", get(sentiment))
+        .route("/api/analysis/clusters", get(clusters))
+        .route("/api/models", get(models))
+        .route("/api/models/download", post(download_model))
         .route("/api/analysis/stream", get(realtime_stream))
         .layer(
             CorsLayer::new()
@@ -104,6 +116,29 @@ struct AnalysisQuery {
     end_ts: Option<i64>,
     limit: Option<usize>,
     bucket_secs: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ClusterQuery {
+    room_id: Option<i64>,
+    query: Option<String>,
+    exclude_keywords: Option<String>,
+    start_ts: Option<i64>,
+    end_ts: Option<i64>,
+    limit: Option<usize>,
+    tokenizer_path: String,
+    model_path: String,
+    k: Option<usize>,
+    max_len: Option<usize>,
+    samples: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DownloadModelPayload {
+    repo_id: String,
+    revision: Option<String>,
+    model_file: String,
+    tokenizer_file: String,
 }
 
 async fn overview(
@@ -172,6 +207,64 @@ async fn sentiment(
     )
     .map_err(ApiError::internal)?;
     Ok(Json(analysis::sentiment_breakdown(&rows)))
+}
+
+async fn clusters(
+    State(state): State<AppState>,
+    Query(query): Query<ClusterQuery>,
+) -> Result<Json<ClusterOverview>, ApiError> {
+    let conn = db::open_database(&state.db_path).map_err(ApiError::internal)?;
+    let rows = db::list_messages(
+        &conn,
+        &MessageFilter {
+            room_id: query.room_id,
+            query: query.query,
+            exclude_keywords: query.exclude_keywords,
+            start_ts: query.start_ts,
+            end_ts: query.end_ts,
+            limit: query.limit.or(Some(500)),
+            ..MessageFilter::default()
+        },
+    )
+    .map_err(ApiError::internal)?;
+
+    let result = analyze_clusters(
+        &rows,
+        &ClusterAnalysisConfig {
+            tokenizer_path: query.tokenizer_path,
+            model_path: query.model_path,
+            cluster_count: query.k.unwrap_or(8),
+            max_length: query.max_len.unwrap_or(32),
+            sample_limit: query.samples.unwrap_or(3),
+        },
+    )
+    .map_err(ApiError::internal)?;
+
+    Ok(Json(result))
+}
+
+async fn models(State(state): State<AppState>) -> Result<Json<Vec<LocalModelEntry>>, ApiError> {
+    let items = list_local_models(&state.model_dir).map_err(ApiError::internal)?;
+    Ok(Json(items))
+}
+
+async fn download_model(
+    State(state): State<AppState>,
+    Json(payload): Json<DownloadModelPayload>,
+) -> Result<Json<LocalModelEntry>, ApiError> {
+    let item = download_model_bundle(
+        &state.http_client,
+        &state.model_dir,
+        &DownloadModelRequest {
+            repo_id: payload.repo_id,
+            revision: payload.revision.unwrap_or_else(|| "main".to_string()),
+            model_file: payload.model_file,
+            tokenizer_file: payload.tokenizer_file,
+        },
+    )
+    .await
+    .map_err(ApiError::internal)?;
+    Ok(Json(item))
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -268,4 +361,15 @@ fn now_ts_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as i64
+}
+
+fn build_http_client() -> Result<reqwest::Client> {
+    let mut headers = HeaderMap::new();
+    headers.insert(USER_AGENT, HeaderValue::from_static("bili_server/0.1"));
+    if let Ok(token) = std::env::var("HUGGINGFACE_TOKEN").or_else(|_| std::env::var("HF_TOKEN")) {
+        let value = HeaderValue::from_str(&format!("Bearer {token}"))?;
+        headers.insert(AUTHORIZATION, value);
+    }
+
+    Ok(reqwest::Client::builder().default_headers(headers).build()?)
 }

@@ -14,6 +14,8 @@ struct Cli {
     addr: SocketAddr,
     #[arg(long, default_value = "danmaku.db")]
     db: PathBuf,
+    #[arg(long, default_value = "models")]
+    model_dir: PathBuf,
 }
 
 #[tokio::main]
@@ -21,7 +23,7 @@ async fn main() -> Result<()> {
     init_tracing();
     let cli = Cli::parse();
     tracing::info!("serving api on {}", cli.addr);
-    api::serve(cli.addr, cli.db).await
+    api::serve(cli.addr, cli.db, cli.model_dir).await
 }
 
 fn init_tracing() {

@@ -1,7 +1,11 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use bili_core::db::{insert_message, open_database, recent_messages, search_messages};
+use bili_core::{
+    db::{insert_message, list_messages, open_database, recent_messages, search_messages},
+    models::MessageFilter,
+    semantic::{ClusterAnalysisConfig, analyze_clusters},
+};
 use bili_live::{record_live, resolve_room};
 use clap::{Args, Parser, Subcommand};
 use reqwest::header::{HeaderMap, HeaderValue, REFERER, USER_AGENT};
@@ -20,6 +24,7 @@ enum Command {
     Record(RecordArgs),
     Search(SearchArgs),
     Recent(RecentArgs),
+    Cluster(ClusterArgs),
 }
 
 #[derive(Args, Debug)]
@@ -57,6 +62,34 @@ struct RecentArgs {
     limit: usize,
 }
 
+#[derive(Args, Debug)]
+struct ClusterArgs {
+    #[arg(long, default_value = "danmaku.db")]
+    db: PathBuf,
+    #[arg(long)]
+    room_id: Option<i64>,
+    #[arg(long)]
+    query: Option<String>,
+    #[arg(long)]
+    exclude_keywords: Option<String>,
+    #[arg(long)]
+    start_ts: Option<i64>,
+    #[arg(long)]
+    end_ts: Option<i64>,
+    #[arg(long, default_value_t = 500)]
+    limit: usize,
+    #[arg(long)]
+    tokenizer: PathBuf,
+    #[arg(long)]
+    model: PathBuf,
+    #[arg(long, default_value_t = 8)]
+    k: usize,
+    #[arg(long, default_value_t = 32)]
+    max_len: usize,
+    #[arg(long, default_value_t = 3)]
+    samples: usize,
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     init_tracing();
@@ -66,6 +99,7 @@ async fn main() -> Result<()> {
         Command::Record(args) => run_record(args).await,
         Command::Search(args) => run_search(args),
         Command::Recent(args) => run_recent(args),
+        Command::Cluster(args) => run_cluster(args),
     }
 }
 
@@ -132,6 +166,36 @@ fn run_recent(args: RecentArgs) -> Result<()> {
             row.id, row.room_id, row.real_room_id, row.sent_at, row.username, row.content
         );
     }
+    Ok(())
+}
+
+fn run_cluster(args: ClusterArgs) -> Result<()> {
+    let conn = open_database(&args.db)?;
+    let rows = list_messages(
+        &conn,
+        &MessageFilter {
+            room_id: args.room_id,
+            query: args.query,
+            exclude_keywords: args.exclude_keywords,
+            start_ts: args.start_ts,
+            end_ts: args.end_ts,
+            limit: Some(args.limit),
+            ..MessageFilter::default()
+        },
+    )?;
+
+    let result = analyze_clusters(
+        &rows,
+        &ClusterAnalysisConfig {
+            tokenizer_path: args.tokenizer.display().to_string(),
+            model_path: args.model.display().to_string(),
+            cluster_count: args.k,
+            max_length: args.max_len,
+            sample_limit: args.samples,
+        },
+    )?;
+
+    println!("{}", serde_json::to_string_pretty(&result)?);
     Ok(())
 }
 

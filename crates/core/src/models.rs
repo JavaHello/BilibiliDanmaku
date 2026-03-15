@@ -98,9 +98,55 @@ pub struct AnalysisOverview {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct MessageTag {
+    pub sentiment: String,
+    pub is_question: bool,
+    pub question_labels: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ClusterMember {
+    pub message_id: i64,
+    pub username: String,
+    pub content: String,
+    pub sent_at: i64,
+    pub distance: f32,
+    pub tag: MessageTag,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ClusterInsight {
+    pub cluster_id: usize,
+    pub size: usize,
+    pub dominant_sentiment: String,
+    pub question_ratio: f64,
+    pub top_keywords: Vec<KeywordCount>,
+    pub top_question_labels: Vec<KeywordCount>,
+    pub samples: Vec<ClusterMember>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ClusterOverview {
+    pub total_messages: usize,
+    pub embedded_messages: usize,
+    pub embedding_dim: usize,
+    pub cluster_count: usize,
+    pub clusters: Vec<ClusterInsight>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct RealtimeAnalysisFrame {
     pub generated_at: i64,
     pub window_start: i64,
     pub window_end: i64,
     pub overview: AnalysisOverview,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LocalModelEntry {
+    pub repo_id: String,
+    pub revision: String,
+    pub model_path: String,
+    pub tokenizer_path: String,
+    pub downloaded_at: i64,
 }
